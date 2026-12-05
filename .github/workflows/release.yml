@@ -64,6 +64,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ghcr.io/kspears/mailstack-${{ matrix.image }}:${{ steps.version.outputs.value }}
-          # No layer cache: the Debian images take security updates from the archive at build
-          # time, and a cached apt layer would ship whatever was current when it was cached.
-          no-cache: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          # The Debian images take security updates from the archive at build time; a cached
+          # apt layer would ship whatever was current when it was cached.
+          no-cache: ${{ matrix.image != 'admin' }}
