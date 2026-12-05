@@ -16,9 +16,14 @@ not something to let a bot bump. Nothing here follows a floating tag.
 | redis | `redis:<version>-alpine` tag and digest | same |
 | test client | `python:<version>-slim` tag and digest | `deploy/ci/compose.yaml` |
 
-The postfix and unbound packages are whatever Debian ships on the pinned base image's suite at
-build time, so rebuilding the same digest on another day can pull a newer point release.
-Release images are built once, tagged, and deployed by tag; do not rebuild to "refresh".
+The postfix and unbound images upgrade the pinned base and install their packages from
+Debian's archive (security updates included) at build time, and release builds use no layer
+cache, so each release carries the Debian fixes current when it is tagged. A Debian security
+fix therefore reaches the stack through a new release even when the base digest has not
+moved. The flip side: every Debian package in them floats with the archive, so a local or CI
+build on another day is not the released image, and a release cannot be rebuilt byte for
+byte. Release images are built once, tagged, and deployed by tag; do not rebuild a tag to
+"refresh" it, and do not prune old tags from GHCR, since rollback depends on them.
 
 The two Debian-based images pin the same `debian:trixie-slim` digest and move together:
 that is one change, the exception to "one pin at a time" below. unbound's DNSSEC root trust
@@ -79,6 +84,12 @@ Never move two pins in one change; when the test fails you need to know which on
    Keep the old line in the commit message so it is one copy away. Redis and rspamd data
    forward-migrate rarely; read the release notes for that before assuming a downgrade is
    clean.
+
+### Debian security fixes in postfix and unbound
+
+When the image scan in kspears/iac reports fixable Debian CVEs in these two images and the
+base digest has not moved, no pin changes here: tag a release, then move the two image pins
+in kspears/iac (`ansible/roles/mailstack/defaults/main/core.yml`) and do steps 4 and 5.
 
 ## Dovecot: storage version
 
