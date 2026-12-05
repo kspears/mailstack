@@ -99,7 +99,7 @@ services:
     networks: [default, edge]
 
   dovecot:
-    image: dovecot/dovecot:2.4.5-root@sha256:e4e02686612ef57bce02ada4771e4a46dab7592e3e0498cccfcf2227138e26a9
+    image: dovecot/dovecot:2.4.5-root@sha256:f5b0afa9a3298ea84f4a6dd9afdb4be3361a985fd4a54c4c0aca4f5c31472eb2
     <<: *hardened
     # What dovecot's master process keeps for itself once it starts: switching to the login,
     # auth and mail users, chrooting login processes, signalling them, and reading files
