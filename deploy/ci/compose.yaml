@@ -83,7 +83,7 @@ services:
         ipv4_address: 10.254.76.53
 
   rspamd:
-    image: rspamd/rspamd:4.3.0@sha256:0d89891908f93ab1ce53c17fa90430130b48ad720216192ec44e646997c0a8e1
+    image: rspamd/rspamd:4.3.2@sha256:aa5fb5c7d82a4691799b317f2e1af45aa6aeac3158a3cfc62111c078f61a1c98
     <<: *hardened
     depends_on:
       redis:
