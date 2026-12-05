@@ -16,9 +16,12 @@ not something to let a bot bump. Nothing here follows a floating tag.
 | redis | `redis:<version>-alpine` tag and digest | same |
 | test client | `python:<version>-slim` tag and digest | `deploy/ci/compose.yaml` |
 
-The postfix and unbound packages are whatever Debian ships on the pinned base image's suite at
-build time, so rebuilding the same digest on another day can pull a newer point release.
-Release images are built once, tagged, and deployed by tag; do not rebuild to "refresh".
+The postfix and unbound images upgrade the pinned base and install their packages from
+Debian's archive (security updates included) at build time, and release builds use no layer
+cache, so each release carries the Debian fixes current when it is tagged. A Debian security
+fix therefore reaches the stack through a new release even when the base digest has not
+moved. Release images are built once, tagged, and deployed by tag; do not rebuild a tag to
+"refresh" it.
 
 The two Debian-based images pin the same `debian:trixie-slim` digest and move together:
 that is one change, the exception to "one pin at a time" below. unbound's DNSSEC root trust
