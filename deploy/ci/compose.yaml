@@ -212,10 +212,18 @@ services:
       MAILCTL_RSPAMD_HOST: rspamd.example.test
       # The proxy's fixed address, the only one allowed to say who the visitor is.
       MAILCTL_TRUSTED_PROXY: 10.254.77.2
+      # The account API, on the account network only: nothing but the probe (Postbox, in a
+      # deployment) can reach it, and the proxy does not route to it.
+      MAILCTL_API_LISTEN: 10.254.78.10:8081
+      MAILCTL_API_KEY_FILE: /run/secrets/account-api-key
     volumes:
       - state:/data/mailstack
       - vmail:/var/vmail:ro
-    networks: [edge]
+      - ./.keys/account-api/key:/run/secrets/account-api-key:ro
+    networks:
+      edge:
+      account:
+        ipv4_address: 10.254.78.10
 
   # The web front door: ends TLS and routes by hostname. A deployment publishes 443 here
   # and nowhere else. The aliases stand in for DNS so the test can use the real hostnames.
@@ -242,9 +250,10 @@ services:
     image: python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
     profiles: [tools]
     entrypoint: ["python", "-I", "/probe.py"]
-    networks: [default, edge]
+    networks: [default, edge, account]
     volumes:
       - ./probe.py:/probe.py:ro
+      - ./.keys/account-api/key:/account-api-key:ro
       - ./webprobe.py:/webprobe.py:ro
       - ./.keys/tls/tls.crt:/ca.crt:ro
       - ./.keys/rspamd/controller-password:/rspamd-controller-password:ro
@@ -264,6 +273,13 @@ networks:
           # Addresses Docker hands out by itself come from the upper half, so a container
           # started earlier can never be sitting on the proxy's fixed one.
           ip_range: 10.254.77.128/25
+  # The account API's network: ui and the probe. Internal, so it has no route out.
+  account:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.254.78.0/24
+          ip_range: 10.254.78.128/25
 
 volumes:
   state:

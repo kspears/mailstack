@@ -43,8 +43,9 @@ docker compose --profile tools pull --ignore-buildable --quiet &
 docker compose --profile tools build --quiet
 wait
 
-step "generate throwaway TLS, mail-encryption and rspamd controller keys"
-mkdir -p "$KEYS/tls" "$KEYS/mail_crypt" "$KEYS/rspamd"
+step "generate throwaway TLS, mail-encryption, rspamd controller and account API keys"
+mkdir -p "$KEYS/tls" "$KEYS/mail_crypt" "$KEYS/rspamd" "$KEYS/account-api"
+openssl rand -base64 32 >"$KEYS/account-api/key"
 # The controller password is shared by rspamd (config include), dovecot (`mailctl learn`) and the
 # probe (which reads /stat). It lives only in this throwaway directory.
 CONTROLLER_PASSWORD=$(openssl rand -hex 16)
@@ -327,5 +328,134 @@ for p in "${APW[@]}" "$X" "$Y"; do
 	case "$log" in *"$p"*) echo "FAIL: the change log holds an app password"; exit 1 ;; esac
 done
 echo "ok: change log has the entries and no password"
+
+# --- The account API -------------------------------------------------------------------------
+API_USER=dave@example.test
+# A JSON body with the address, the password and any further "key": value pairs given.
+body() { # <address> <password> [json fields...]
+	local out="{\"address\":\"$1\",\"password\":\"$2\""
+	shift 2
+	for f in "$@"; do out="$out,$f"; done
+	printf '%s}' "$out"
+}
+field() { # <name> reads a JSON reply on stdin and prints that string field
+	sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p"
+}
+api_error() { # <status> <code> <path> <body> [auth]
+	local out
+	out=$(probe api "$1" "$3" "$4" "${5:-key}")
+	[ "$out" = "{\"error\":\"$2\"}" ] || { echo "FAIL: $3 answered $out, want error $2"; exit 1; }
+	echo "ok: $3 -> $1 $2"
+}
+
+step "account API: the shared key comes first, and a wrong password looks the same whatever its cause"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$API_USER" --name Dave
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add frank@example.test --name Frank
+expect_ok mailctl mailbox state frank@example.test disabled
+probe wait 10.254.78.10:8081
+api_error 401 unauthorized /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" none
+api_error 401 unauthorized /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" wrong
+api_error 403 wrong_password /v1/app-passwords/list "$(body "$API_USER" "$WRONG")"
+api_error 403 wrong_password /v1/app-passwords/list "$(body nobody@example.test "$PASSWORD")"
+api_error 403 wrong_password /v1/app-passwords/list "$(body frank@example.test "$PASSWORD")"
+api_error 404 not_found /v1/nope "$(body "$API_USER" "$PASSWORD")"
+
+step "account API: create, log in with it, list and revoke"
+out=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Claude MCP"')")
+secret=$(printf '%s' "$out" | field secret)
+id=$(printf '%s' "$out" | field id)
+case "$secret" in [a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]) ;; *) echo "FAIL: create answered $out"; exit 1 ;; esac
+sends=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Sender"' '"can_send":true')" | field secret)
+api_error 409 name_taken /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"claude mcp"')"
+api_error 400 invalid_name /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"-x"')"
+api_error 403 wrong_password /v1/app-passwords/list "$(body "$API_USER" "$secret")"
+listed=$(probe api 200 /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")")
+case "$listed" in *'"name":"Sender"'*'"name":"Claude MCP"'*) ;; *) echo "FAIL: list answered $listed"; exit 1 ;; esac
+case "$listed" in *"$secret"*|*secret*) echo "FAIL: the list holds a password"; exit 1 ;; esac
+sleep 1
+probe login-ok "$API_USER" "$secret"
+probe smtp-refused "$API_USER" "$secret"
+probe smtp-ok "$API_USER" "$sends"
+probe nodelete "$API_USER" "$PASSWORD" "$secret" "api-$(openssl rand -hex 3)" inbox
+
+step "account API: logins go on while the serving container is stopped"
+docker compose stop ui
+probe login-ok "$API_USER" "$PASSWORD"
+probe login-ok "$API_USER" "$secret"
+docker compose start ui
+probe wait 10.254.78.10:8081
+
+step "account API: a mailbox that is not active publishes no app password"
+for state in disabled receive-only; do
+	expect_ok mailctl mailbox state "$API_USER" "$state"
+	sleep 1
+	probe login-fails "$API_USER" "$secret"
+	probe login-fails "$API_USER" "$sends"
+done
+expect_ok mailctl mailbox state "$API_USER" active
+sleep 1
+probe login-ok "$API_USER" "$secret"
+probe login-ok "$API_USER" "$sends"
+
+step "account API: revoke takes effect for new logins, on IMAP and SMTP"
+[ "$(probe api 200 /v1/app-passwords/revoke "$(body "$API_USER" "$PASSWORD" "\"id\":\"$id\"")")" = "{}" ] || { echo "FAIL: revoke"; exit 1; }
+api_error 404 not_found /v1/app-passwords/revoke "$(body "$API_USER" "$PASSWORD" "\"id\":\"$id\"")"
+expect_ok mailctl app-password revoke "$API_USER" Sender
+sleep 1
+probe login-fails "$API_USER" "$secret"
+probe login-fails "$API_USER" "$sends"
+probe smtp-refused "$API_USER" "$sends"
+probe login-ok "$API_USER" "$PASSWORD"
+
+step "account API: password change, keeping app passwords and then revoking them"
+kept=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Kept"')" | field secret)
+api_error 400 password_too_short /v1/password/change "$(body "$API_USER" "$PASSWORD" '"new_password":"elevenchars"')"
+api_error 400 password_not_allowed /v1/password/change "$(body "$API_USER" "$PASSWORD" '"new_password":"abcd-efgh-ijkl-mnop"')"
+NEW="ci-new-password-$(openssl rand -hex 6)"
+[ "$(probe api 200 /v1/password/change "$(body "$API_USER" "$PASSWORD" "\"new_password\":\"$NEW\"")")" = '{"revoked":0}' ] || { echo "FAIL: change"; exit 1; }
+sleep 1
+probe login-fails "$API_USER" "$PASSWORD"
+probe smtp-refused "$API_USER" "$PASSWORD"
+probe login-ok "$API_USER" "$NEW"
+probe smtp-ok "$API_USER" "$NEW"
+probe login-ok "$API_USER" "$kept"
+NEWER="ci-newer-password-$(openssl rand -hex 6)"
+[ "$(probe api 200 /v1/password/change "$(body "$API_USER" "$NEW" "\"new_password\":\"$NEWER\"" '"revoke_app_passwords":true')")" = '{"revoked":1}' ] || { echo "FAIL: change revoking"; exit 1; }
+sleep 1
+probe login-fails "$API_USER" "$kept"
+probe login-ok "$API_USER" "$NEWER"
+
+step "account API: a removed and re-added mailbox has no app passwords"
+again=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$NEWER" '"name":"Again"')" | field secret)
+expect_ok mailctl mailbox remove "$API_USER"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$API_USER" --name Dave --adopt-existing-mail
+sleep 1
+probe login-fails "$API_USER" "$again"
+[ -z "$(mailctl app-password list "$API_USER")" ] || { echo "FAIL: the re-added mailbox lists app passwords"; exit 1; }
+
+step "account API: five wrong passwords block the address, not others, and not mail logins"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add erin@example.test --name Erin
+for n in 1 2 3 4 5; do api_error 403 wrong_password /v1/app-passwords/list "$(body erin@example.test "$WRONG")"; done
+api_error 429 too_many_attempts /v1/app-passwords/list "$(body erin@example.test "$PASSWORD")"
+probe api 200 /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" >/dev/null
+probe login-ok erin@example.test "$PASSWORD"
+
+step "account API: reachable from nothing but its own network"
+probe not-api http://ui:8080/v1/app-passwords/list "$API_USER" "$PASSWORD"
+probe not-api https://admin.example.test/v1/app-passwords/list "$API_USER" "$PASSWORD"
+PROBE_IMAGE=$(docker compose --profile tools config --images | grep '^python:')
+for svc in proxy rspamd dovecot postfix; do
+	printf '%s: ' "$svc"
+	docker run --rm --network "container:$(docker compose ps -q "$svc")" \
+		-v "$PWD/probe.py:/probe.py:ro" -v "$PWD/$KEYS/tls/tls.crt:/ca.crt:ro" \
+		"$PROBE_IMAGE" python -I /probe.py tcp-refused 10.254.78.10 8081
+done
+ports=$(docker ps --filter "id=$(docker compose ps -q ui)" --format '{{.Ports}}')
+case "$ports" in *'->'*) echo "FAIL: ui publishes a host port: $ports"; exit 1 ;; esac
+echo "ok: ui publishes no host port"
+ui_log=$(docker compose logs --no-color ui)
+case "$ui_log" in *"$PASSWORD"*|*"$secret"*|*"$NEW"*) echo "FAIL: the ui log holds a password"; exit 1 ;; esac
+case "$ui_log" in *"account api: blocked address=\"erin@example.test\""*) echo "ok: the block is logged" ;; *) echo "FAIL: no block line"; exit 1 ;; esac
+if printf '%s\n' "$ui_log" | grep -E 'account api.*failed from=' >/dev/null; then echo "FAIL: an account API line has the admin ban rule's form"; exit 1; fi
 
 printf '\nall checks passed\n'

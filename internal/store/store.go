@@ -87,6 +87,17 @@ func HashPassword(password string) (string, error) {
 	return HashPrefix + "$2y" + strings.TrimPrefix(string(h), "$2a"), nil
 }
 
+// CheckPassword reports whether password matches a {BLF-CRYPT} hash, whichever bcrypt
+// variant ($2a, $2b or $2y) it carries. A hash of any other form, and a password bcrypt
+// cannot take (over 72 bytes), never match.
+func CheckPassword(hash, password string) bool {
+	h, ok := strings.CutPrefix(hash, HashPrefix)
+	if !ok || len(h) < 4 || h[:2] != "$2" || !strings.ContainsRune("aby", rune(h[2])) {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte("$2a"+h[3:]), []byte(password)) == nil
+}
+
 const schema = `
 CREATE TABLE domains (name TEXT PRIMARY KEY);
 CREATE TABLE mailboxes (

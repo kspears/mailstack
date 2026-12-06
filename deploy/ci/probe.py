@@ -13,6 +13,7 @@ import socket
 import ssl
 import sys
 import time
+import urllib.error
 import urllib.request
 from email.message import EmailMessage
 
@@ -455,6 +456,61 @@ def log_matches(service, user, want="1"):
     print(f"{service}: {len(hits)} failed-login line(s) for {user} in the fail2ban form")
 
 
+# The account API listens only on the ui container's address on the internal account network.
+API = "http://10.254.78.10:8081"
+
+
+# The proxy serves its own CA's certificate. not_api only reads what comes back, so it does
+# not verify it, as webprobe.py does not.
+PROXY_TLS = ssl.create_default_context()
+PROXY_TLS.check_hostname = False
+PROXY_TLS.verify_mode = ssl.CERT_NONE
+
+
+def api_post(url, body, auth="key"):
+    """POST a JSON body; auth is "key" (the shared key), "wrong" (a random one) or "none"."""
+    headers = {"Content-Type": "application/json"}
+    if auth == "key":
+        with open("/account-api-key") as f:
+            headers["Authorization"] = "Bearer " + f.read().strip()
+    elif auth == "wrong":
+        headers["Authorization"] = "Bearer " + base64.b64encode(os.urandom(32)).decode()
+    req = urllib.request.Request(url, data=body.encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60, context=PROXY_TLS) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def api(want, path, body, auth="key"):
+    """Call the account API, require the status, and print the reply body."""
+    status, text = api_post(API + path, body, auth)
+    if status != int(want):
+        # To stderr: the caller captures stdout.
+        print(f"FAIL: {path}: {status} {text.strip()}, want {want}", file=sys.stderr)
+        sys.exit(1)
+    print(text.strip())
+
+
+def not_api(url, user, password):
+    """A call with the right key and password, sent somewhere other than the API, must not
+    be answered by it."""
+    status, text = api_post(url, json.dumps({"address": user, "password": password}))
+    if "app_passwords" in text:
+        fail(f"{url} answered as the account API: {status} {text.strip()}")
+    print(f"{url}: {status}, not the account API")
+
+
+def tcp_refused(host, port):
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+    except OSError as e:
+        print(f"no connection to {host}:{port} ({e.__class__.__name__})")
+        return
+    fail(f"connected to {host}:{port}")
+
+
 def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     funcs = {
@@ -478,6 +534,9 @@ def main():
         "nodelete": nodelete,
         "candelete": candelete,
         "log-matches": log_matches,
+        "api": api,
+        "not-api": not_api,
+        "tcp-refused": tcp_refused,
     }
     if cmd not in funcs:
         fail(f"unknown command {cmd}")

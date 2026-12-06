@@ -94,3 +94,26 @@ func TestOpenNeverCreatesAndCreateNeverReplaces(t *testing.T) {
 		t.Error("Create succeeded on an existing file")
 	}
 }
+
+func TestCheckPassword(t *testing.T) {
+	h, err := HashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !CheckPassword(h, "correct horse battery") || CheckPassword(h, "correct horse batterx") {
+		t.Fatal("a $2y hash does not check")
+	}
+	for _, variant := range []string{"$2a", "$2b"} {
+		if !CheckPassword(HashPrefix+variant+strings.TrimPrefix(h, HashPrefix+"$2y"), "correct horse battery") {
+			t.Errorf("a %s hash does not check", variant)
+		}
+	}
+	for _, bad := range []string{"", strings.TrimPrefix(h, HashPrefix), "{SSHA256}x", HashPrefix + "$2x" + h[len(HashPrefix)+3:], HashPrefix} {
+		if CheckPassword(bad, "correct horse battery") {
+			t.Errorf("hash %q matched", bad)
+		}
+	}
+	if CheckPassword(h, strings.Repeat("x", 73)) {
+		t.Error("a 73-byte password matched")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kspears/mailstack/internal/store"
+	"github.com/kspears/mailstack/internal/validate"
 )
 
 func current(t *testing.T, a *Admin, name string) string {
@@ -242,5 +243,109 @@ func TestGenerationGap(t *testing.T) {
 	}
 	if d := time.Since(start); d > 500*time.Millisecond {
 		t.Errorf("an alias change waited %s", d)
+	}
+}
+
+// A Pinned change runs only while the mailbox is active and its hash is the one checked.
+func TestPinned(t *testing.T) {
+	a := newAdmin(t, false)
+	const alice = "alice@example.test"
+	withMailboxes(t, a, alice)
+	hash := func() string { return capture(t, a).snap.Mailboxes[0].Hash }
+	h := hash()
+	if _, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Phone", false, false); err != nil {
+		t.Fatalf("pinned to the current hash: %v", err)
+	}
+	if _, err := a.SetPassword("cli:alex", alice, "another password here"); err != nil {
+		t.Fatal(err)
+	}
+	before := capture(t, a)
+	_, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Laptop", false, false)
+	if !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("pinned to the old hash: %v, want ErrWrongPassword", err)
+	}
+	if _, err := a.SetMailboxState("cli:alex", alice, store.Disabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Pinned(alice, hash()).RevokeAllAppPasswords("owner:"+alice, alice); !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("pinned to a disabled mailbox: %v, want ErrWrongPassword", err)
+	}
+	if _, err := a.Pinned("nobody@example.test", h).AddAlias("owner:x", "info@example.test", []string{alice}); !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("pinned to no mailbox: %v, want ErrWrongPassword", err)
+	}
+	if after := capture(t, a); len(after.snap.AppPasswords) != len(before.snap.AppPasswords) || after.log != before.log+1 {
+		t.Errorf("a refused pinned change changed something: %d app passwords, %d log entries", len(after.snap.AppPasswords), after.log-before.log)
+	}
+}
+
+// WithDeadline bounds the wait for the lock and for the watcher, and reports ErrUnavailable.
+func TestWithDeadline(t *testing.T) {
+	a := newAdmin(t, true)
+	a.cfg.Timeout = 10 * time.Second
+	w := startWatcher(t, a)
+	withMailboxes(t, a, "alice@example.test")
+
+	unlock, err := a.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = a.WithDeadline(time.Now().Add(200*time.Millisecond)).AddAlias("test", "info@example.test", []string{"alice@example.test"})
+	unlock()
+	if !errors.Is(err, ErrUnavailable) || time.Since(start) > 2*time.Second {
+		t.Errorf("waiting for the lock: %v after %s, want ErrUnavailable within the deadline", err, time.Since(start))
+	}
+
+	for _, verdict := range []string{"", "error main.cf: bad map"} {
+		w.set(verdict)
+		before := capture(t, a)
+		start = time.Now()
+		_, err = a.WithDeadline(time.Now().Add(300*time.Millisecond)).AddAlias("test", "info@example.test", []string{"alice@example.test"})
+		if !errors.Is(err, ErrUnavailable) || time.Since(start) > 2*time.Second {
+			t.Errorf("watcher %q: %v after %s, want ErrUnavailable within the deadline", verdict, err, time.Since(start))
+		}
+		if after := capture(t, a); after.current != before.current || after.log != before.log {
+			t.Errorf("watcher %q: a refused change changed something", verdict)
+		}
+	}
+	w.set("ok")
+	if _, err := a.WithDeadline(time.Now().Add(5*time.Second)).AddAlias("test", "info@example.test", []string{"alice@example.test"}); err != nil {
+		t.Errorf("within the deadline: %v", err)
+	}
+}
+
+func TestChangeOwnPassword(t *testing.T) {
+	a := newAdmin(t, false)
+	const alice = "alice@example.test"
+	withMailboxes(t, a, alice)
+	for _, name := range []string{"Phone", "Laptop"} {
+		if _, _, err := a.AddAppPassword("cli:alex", alice, name, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := a.ChangeOwnPassword("owner:"+alice, alice, "a new password here", false); err != nil || n != 0 {
+		t.Fatalf("change keeping app passwords: %d, %v", n, err)
+	}
+	snap := capture(t, a).snap
+	if len(snap.AppPasswords) != 2 || !store.CheckPassword(snap.Mailboxes[0].Hash, "a new password here") {
+		t.Fatalf("after the change: %d app passwords, new password set %v", len(snap.AppPasswords), store.CheckPassword(snap.Mailboxes[0].Hash, "a new password here"))
+	}
+	before, _ := a.Log()
+	if n, err := a.ChangeOwnPassword("owner:"+alice, alice, "yet another password", true); err != nil || n != 2 {
+		t.Fatalf("change revoking app passwords: %d, %v", n, err)
+	}
+	after, _ := a.Log()
+	var got []string
+	for _, e := range after[len(before):] {
+		got = append(got, e.Actor+" "+e.Action+" "+e.Subject)
+	}
+	want := []string{"owner:alice@example.test mailbox.passwd alice@example.test",
+		"owner:alice@example.test apppassword.revoke alice@example.test Phone",
+		"owner:alice@example.test apppassword.revoke alice@example.test Laptop"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || len(capture(t, a).snap.AppPasswords) != 0 {
+		t.Errorf("log entries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if _, err := a.ChangeOwnPassword("owner:"+alice, alice, "abcd-efgh-ijkl-mnop", false); !errors.Is(err, validate.ErrAppPasswordForm) {
+		t.Errorf("a password of the app-password form: %v", err)
 	}
 }

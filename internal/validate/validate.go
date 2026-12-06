@@ -16,7 +16,7 @@ import (
 
 const (
 	MinPasswordLen = 12
-	maxPasswordLen = 72 // bcrypt ignores or rejects anything longer
+	MaxPasswordLen = 72 // bcrypt ignores or rejects anything longer
 )
 
 const localChars = "abcdefghijklmnopqrstuvwxyz0123456789._+=-"
@@ -26,8 +26,8 @@ func Password(pw string) error {
 	if len(pw) < MinPasswordLen {
 		return fmt.Errorf("password must be at least %d characters", MinPasswordLen)
 	}
-	if len(pw) > maxPasswordLen {
-		return fmt.Errorf("password must be at most %d bytes", maxPasswordLen)
+	if len(pw) > MaxPasswordLen {
+		return fmt.Errorf("password must be at most %d bytes", MaxPasswordLen)
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kspears/mailstack/internal/accountapi"
 	"github.com/kspears/mailstack/internal/auth"
 	"github.com/kspears/mailstack/internal/generate"
 	"github.com/kspears/mailstack/internal/web"
@@ -34,6 +35,12 @@ func (e *env) serve(args []string) error {
 	}
 	if !site.insecure && !site.proxy.IsValid() {
 		return errors.New("MAILCTL_TRUSTED_PROXY is not set; it is the IP address of the reverse proxy in front of the UI. Without it every failed sign-in would be logged, and banned, under the proxy's own address")
+	}
+	apiListen, apiKey := e.getenv("MAILCTL_API_LISTEN"), ""
+	if apiListen != "" {
+		if apiKey, err = accountapi.ReadKey(e.getenv("MAILCTL_API_KEY_FILE")); err != nil {
+			return err
+		}
 	}
 	cfg, err := generate.ConfigFromEnv(e.getenv)
 	if err != nil {
@@ -61,26 +68,58 @@ func (e *env) serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w (set MAILCTL_LISTEN to change it)", listen, err)
 	}
-	srv := &http.Server{
-		Handler:           handler,
+	servers := []*http.Server{newServer(handler, cfg)}
+	listeners := []net.Listener{ln}
+	if apiListen != "" {
+		api, err := accountapi.New(accountapi.Config{Admin: admin, Key: apiKey, Logf: logger.Printf})
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		apiLn, err := net.Listen("tcp", apiListen)
+		if err != nil {
+			ln.Close()
+			return fmt.Errorf("listen on %s: %w (set MAILCTL_API_LISTEN to change it)", apiListen, err)
+		}
+		servers, listeners = append(servers, newServer(api, cfg)), append(listeners, apiLn)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errs := make(chan error, len(servers))
+	for i, srv := range servers {
+		go func() { errs <- srv.Serve(listeners[i]) }()
+	}
+	logger.Printf("serving the admin UI for %s on %s", site.adminHost, ln.Addr())
+	if apiListen != "" {
+		logger.Printf("serving the account API on %s", listeners[1].Addr())
+	}
+	// Either a signal or one server failing stops both.
+	var failed error
+	select {
+	case <-ctx.Done():
+	case failed = <-errs:
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), cfg.Timeout+10*time.Second)
+	defer cancel()
+	for _, srv := range servers {
+		srv.Shutdown(shutdown)
+	}
+	if failed != nil && !errors.Is(failed, http.ErrServerClosed) {
+		return failed
+	}
+	return nil
+}
+
+// newServer is an http.Server with the timeouts both listeners use. A write may wait for
+// a change, which may wait the apply timeout for the watcher.
+func newServer(h http.Handler, cfg generate.Config) *http.Server {
+	return &http.Server{
+		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      cfg.Timeout + 30*time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), cfg.Timeout+10*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-	}()
-	logger.Printf("serving the admin UI for %s on %s", site.adminHost, ln.Addr())
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
 }
 
 // site is where the UI is served, read from the environment. The command line

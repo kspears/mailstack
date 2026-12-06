@@ -86,6 +86,52 @@ type Admin struct {
 	cfg  Config
 	st   *store.Store
 	gens string
+
+	// deadline, when set, bounds the wait for the lock and for the watcher together; see
+	// WithDeadline. pin, when set, holds every change to one mailbox's password; see Pinned.
+	deadline time.Time
+	pin      *pin
+}
+
+type pin struct{ address, hash string }
+
+// ErrUnavailable is wrapped by every failure that means "try again later": the lock or the
+// watcher took too long, or the watcher refused the generation. Nothing has changed.
+var ErrUnavailable = errors.New("unavailable")
+
+// ErrWrongPassword is wrapped when a Pinned change finds the mailbox's password is no
+// longer the one it was checked against. Nothing has changed.
+var ErrWrongPassword = errors.New("wrong password")
+
+// WithDeadline returns a copy of a whose changes give up with ErrUnavailable once
+// deadline passes, whether still waiting for the lock or for the watcher. The copy shares
+// a's store; close only a.
+func (a *Admin) WithDeadline(deadline time.Time) *Admin {
+	c := *a
+	c.deadline = deadline
+	return &c
+}
+
+// Pinned returns a copy of a whose changes run only while address is an active mailbox
+// whose password hash is still hash, and otherwise fail with ErrWrongPassword. The account
+// API checks the owner's password before a change, then queues for the lock; without the
+// pin, a change queued behind the owner's own password change would outlive it. The copy
+// shares a's store; close only a.
+func (a *Admin) Pinned(address, hash string) *Admin {
+	c := *a
+	c.pin = &pin{address, hash}
+	return &c
+}
+
+func (a *Admin) checkPin(snap store.Snapshot) error {
+	if a.pin == nil {
+		return nil
+	}
+	i := slices.IndexFunc(snap.Mailboxes, func(m store.Mailbox) bool { return m.Address == a.pin.address })
+	if i < 0 || snap.Mailboxes[i].State != store.Active || snap.Mailboxes[i].Hash != a.pin.hash {
+		return kindError{ErrWrongPassword, fmt.Sprintf("the password of %s changed before the change ran", a.pin.address)}
+	}
+	return nil
 }
 
 // Open creates the state directory if needed and opens the store. A missing
@@ -205,6 +251,9 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err := guard(before); err != nil {
 		return "", err
 	}
+	if err := a.checkPin(before); err != nil {
+		return "", err
+	}
 	c, err := fn(tx, before)
 	if err != nil {
 		return "", err
@@ -271,11 +320,28 @@ func (a *Admin) lock() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("take lock: %w", err)
+	if a.deadline.IsZero() {
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("take lock: %w", err)
+		}
+		return func() { f.Close() }, nil
 	}
-	return func() { f.Close() }, nil
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("take lock: %w", err)
+		}
+		if time.Now().After(a.deadline) {
+			f.Close()
+			return nil, kindError{ErrUnavailable, "timed out waiting for another change to finish"}
+		}
+		time.Sleep(a.cfg.Poll)
+	}
 }
 
 // currentFiles reads generations/current. exists is false before the first generation.
@@ -497,15 +563,18 @@ func (a *Admin) waitPastCurrent(files Files) {
 
 func (a *Admin) wait(id string) error {
 	deadline := time.Now().Add(a.cfg.Timeout)
+	if !a.deadline.IsZero() && a.deadline.Before(deadline) {
+		deadline = a.deadline
+	}
 	for {
 		if v, ok := ParseVerdict(readWatcherStatus(filepath.Join(watcherDir(a.cfg), "status"))); ok && v.ID == id {
 			if !v.Rejected {
 				return nil
 			}
-			return fmt.Errorf("postfix rejected generation %s: %s", id, v.Message)
+			return kindError{ErrUnavailable, fmt.Sprintf("postfix rejected generation %s: %s", id, v.Message)}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", a.cfg.Timeout, id)
+			return kindError{ErrUnavailable, fmt.Sprintf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", a.cfg.Timeout, id)}
 		}
 		time.Sleep(a.cfg.Poll)
 	}

@@ -115,6 +115,45 @@ func (a *Admin) SetPassword(actor, address, password string) (string, error) {
 	})
 }
 
+// ChangeOwnPassword is an owner's own password change: SetPassword and, with revokeAll,
+// the revocation of every app password of the mailbox, in one change. It returns how many
+// app passwords it revoked.
+func (a *Admin) ChangeOwnPassword(actor, address, password string, revokeAll bool) (int, error) {
+	addr, err := validate.Address(address)
+	if err != nil {
+		return 0, err
+	}
+	hash, err := hashChecked(password)
+	if err != nil {
+		return 0, err
+	}
+	revoked := 0
+	_, err = a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
+		if !hasMailbox(snap, addr) {
+			return changes{}, fmt.Errorf("no mailbox %s", addr)
+		}
+		if err := tx.SetHash(addr, hash); err != nil {
+			return changes{}, err
+		}
+		c := changes{change: change{"mailbox.passwd", addr, "changed password for " + addr}}
+		if !revokeAll {
+			return c, nil
+		}
+		for _, p := range appPasswordsOf(snap, addr) {
+			if err := tx.RemoveAppPassword(p.ID); err != nil {
+				return changes{}, err
+			}
+			c.more = append(c.more, logLine{"apppassword.revoke", addr + " " + p.Name})
+		}
+		revoked = len(c.more)
+		return c, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return revoked, nil
+}
+
 func (a *Admin) SetMailboxState(actor, address string, state store.State) (string, error) {
 	addr, err := validate.Address(address)
 	if err != nil {

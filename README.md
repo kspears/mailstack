@@ -208,6 +208,12 @@ connections, queued mail kept) is what ends a submission session sending as it.
 | `MAILCTL_TRUSTED_PROXY` | required | the proxy's IP address. Only a connection from exactly this address may say who the visitor is. One address, never a network. `serve` refuses to start without it, except under `MAILCTL_DEV=1`: every failed sign-in would otherwise be logged, and banned, under the proxy's own address |
 | `MAILCTL_CLIENT_ADDR_HEADER` | `X-Forwarded-For` | the header the proxy puts the visitor's address in; the last entry is used |
 | `MAILCTL_DEV` | unset | `1` serves over plain HTTP for local work: cookies lose `Secure` and the `__Host-` prefix. Refused unless `MAILCTL_LISTEN` is loopback (`127.0.0.1:`, `localhost:`, `[::1]:`) |
+| `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. Unset: the API is off |
+| `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
+
+The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
+Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the
+account API, or with `mailctl app-password add`; the UI cannot create one and never shows one.
 
 ### Status page
 
@@ -302,6 +308,33 @@ session's cookie opens the rspamd UI and nothing else, the admin cookie is never
 rspamd hostname, and the rspamd session ends with the admin session it came from. The
 hand-off ticket travels in a query string once, so keep the proxy from logging query
 strings on `/_mailstack/finish`.
+
+### The account API
+
+With `MAILCTL_API_LISTEN` set, `serve` also answers a small JSON API on that address, apart
+from the UI: what a mailbox owner may do to their own account. Postbox is its only client.
+The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.md`.
+
+- Every call is a `POST` carrying `Authorization: Bearer <key>` (the key file's text, checked
+  before the body is read) and a JSON body with the mailbox's `address` and its account
+  `password`. A wrong password, an unknown or inactive address and an app password all get
+  `403 wrong_password` after the same bcrypt work.
+- `/v1/app-passwords/list`, `/create` (`name`, `can_send`, `can_delete`; the reply carries
+  the `secret` once), `/revoke` (`id`), and `/v1/password/change` (`new_password`,
+  `revoke_app_passwords`).
+- Five wrong passwords for one address in 15 minutes answer `429 too_many_attempts` for that
+  address for 15 minutes; the count is in memory and a restart clears it. Each wrong password
+  is logged as `account api: wrong password for address="..."` and a block as
+  `account api: blocked address="..."`: neither has the `failed from=` form the admin
+  sign-in ban rule matches, because every call comes from Postbox's address.
+- A change is pinned to the password it was checked against: if the mailbox's password
+  changes while the call waits for the lock, it is refused with `403` and changes nothing.
+  Lock and watcher together wait at most `MAILCTL_APPLY_TIMEOUT`, then answer
+  `503 unavailable`, again changing nothing.
+
+The API has no TLS and no authentication beyond the key and the mailbox password, so it
+must listen on a network only Postbox can reach: not the proxy's, and never a published
+port. `deploy/ci/compose.yaml` puts it on an internal network of its own.
 
 ### Running it locally
 
