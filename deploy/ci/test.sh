@@ -211,4 +211,126 @@ case "$ui_log" in
 esac
 case "$ui_log" in *198.51.100.9*) echo "FAIL: the forged address reached the log"; exit 1 ;; esac
 
+# --- App passwords ---------------------------------------------------------------------------
+# Until mailctl renders them, the slot files are written by hand into the current generation.
+# This section runs last: any mailctl change writes a generation without them.
+APP_USER=carol@example.test
+WRONG="wrong-$PASSWORD"
+APP_SRC="$KEYS/app"
+# In the app-password form; only the letters a to p, which is enough for a test.
+app_password() {
+	local s
+	s=$(openssl rand -hex 8 | tr 0-9a-f a-p)
+	echo "${s:0:4}-${s:4:4}-${s:8:4}-${s:12:4}"
+}
+# Copies $APP_SRC into the current generation's dovecot/app, as root with only CHOWN, like
+# mailctl's 0400 files owned by dovecot. dovecot looks at a changed passwd-file at most once a
+# second, so wait one before the next login.
+publish_slots() {
+	docker compose run --rm -T --no-deps -v "$PWD/$APP_SRC:/app-src:ro" --entrypoint sh init -c '
+		d=/state/generations/$(readlink /state/generations/current)/dovecot/app
+		mkdir -p "$d" && rm -f "$d"/* && cp /app-src/* "$d"/ && chmod 0400 "$d"/* && chown 999:0 "$d"/*'
+	sleep 1
+}
+dovecot_log() { docker compose logs --no-color --no-log-prefix dovecot; }
+postfix_log() { docker compose logs --no-color --no-log-prefix postfix; }
+# The account password behaves as today, and a wrong one fails with the same reply and the
+# same log line fail2ban counts. $1 and $2: how many such lines dovecot and postfix must have.
+account_unchanged() {
+	probe login-ok "$APP_USER" "$PASSWORD"
+	probe login-fails "$APP_USER" "$WRONG"
+	probe smtp-ok "$APP_USER" "$PASSWORD"
+	probe smtp-refused "$APP_USER" "$WRONG"
+	sleep 1
+	dovecot_log | probe log-matches dovecot "$APP_USER" "$1"
+	postfix_log | probe log-matches postfix "$APP_USER" "$2"
+}
+
+step "app passwords: a generation with no slot files leaves account logins as they are"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$APP_USER" --name Carol
+mkdir -p "$APP_SRC"
+account_unchanged 1 2
+
+step "app passwords: empty slot files leave account logins as they are"
+for n in $(seq 1 10); do : >"$APP_SRC/imap.$n"; : >"$APP_SRC/smtp.$n"; done
+publish_slots
+account_unchanged 2 4
+
+step "app passwords: the account password and ten app passwords log in as one address"
+# Slot 1: no send, no delete. Slot 2: send and delete. Slot 3: no send, no delete, after a
+# can-delete slot. Slots 4 to 10: no delete; slot 4 can send.
+declare -a APW
+for n in $(seq 1 10); do APW[n]=$(app_password); done
+HASH=($(probe ssha256 "${APW[@]}"))
+for n in $(seq 1 10); do
+	line="$APP_USER:${HASH[n - 1]}::::::"
+	case $n in
+		2) printf '%s\n' "$line" >"$APP_SRC/imap.$n" ;;
+		*) printf '%s\n' "${line}userdb_acl_groups=nodelete" >"$APP_SRC/imap.$n" ;;
+	esac
+	case $n in
+		2 | 4) printf '%s\n' "$line" >"$APP_SRC/smtp.$n" ;;
+		*) : >"$APP_SRC/smtp.$n" ;;
+	esac
+done
+publish_slots
+for n in $(seq 1 10); do probe login-ok "$APP_USER" "${APW[n]}"; done
+account_unchanged 3 6
+
+step "app passwords: only a password that can send gets past SMTP AUTH"
+probe smtp-refused "$APP_USER" "${APW[1]}"
+probe smtp-refused "$APP_USER" "${APW[3]}"
+probe smtp-ok "$APP_USER" "${APW[4]}"
+probe submission-ok "$APP_USER" "${APW[2]}"
+probe forged-sender "$APP_USER" "${APW[2]}"
+
+step "app passwords: a no-delete password removes nothing"
+# A per-folder ACL file left in the mail (as mailcow's are) must have no effect: this one
+# would give the no-delete group every right in INBOX. A delivery creates the Maildir first.
+first="ci-carol-$(openssl rand -hex 4)"
+probe deliver "$APP_USER" "$first" "first message"
+probe fetch "$APP_USER" "$PASSWORD" "$first" "first message"
+docker compose run --rm -T --no-deps --cap-add DAC_OVERRIDE --entrypoint sh init -c '
+	m=/var/vmail/example.test/carol/Maildir
+	printf "group-override=nodelete lrwstipekxa\n" >"$m/dovecot-acl" && chown 5000:5000 "$m/dovecot-acl"'
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[1]}" "nd1-$(openssl rand -hex 3)" inbox special nested app-made
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[3]}" "nd3-$(openssl rand -hex 3)" inbox
+
+step "app passwords: a can-delete password keeps every right"
+probe candelete "$APP_USER" "$PASSWORD" "${APW[2]}" "cd2-$(openssl rand -hex 3)"
+
+step "app passwords: the only permission error dovecot logs is the known nested-create one"
+other=$(dovecot_log | grep -E 'Error: acl' | grep -v 'No local acl file path' || true)
+[ -z "$other" ] || { echo "FAIL: unexpected acl errors: $other"; exit 1; }
+echo "ok: $(dovecot_log | grep -c 'No local acl file path') known nested-create line(s), nothing else"
+
+step "app passwords: back-to-back generations change one slot, same size"
+# Each mailctl change is a new generation directory behind the same path, and dovecot reloads
+# a passwd-file only when its mtime (in seconds) or size changes. Two generations written in
+# the same second with a same-size file kept the old password live, so generations must be
+# written at least a second apart; this writes them that way and checks the new one wins.
+X=$(app_password) Y=$(app_password)
+XY=($(probe ssha256 "$X" "$Y"))
+docker compose run --rm -T --no-deps --cap-add DAC_OVERRIDE --cap-add FOWNER \
+	-e LX="$APP_USER:${XY[0]}::::::userdb_acl_groups=nodelete" \
+	-e LY="$APP_USER:${XY[1]}::::::userdb_acl_groups=nodelete" \
+	--entrypoint sh init -c '
+	cd /state/generations
+	cur=$(readlink current)
+	cp -a "$cur" proofx && cp -a "$cur" proofy
+	printf "%s\n" "$LX" >proofx/dovecot/app/imap.5
+	sleep 1
+	printf "%s\n" "$LY" >proofy/dovecot/app/imap.5
+	stat -c "%n mtime=%Y size=%s" proofx/dovecot/app/imap.5 proofy/dovecot/app/imap.5'
+swap_current() {
+	docker compose run --rm -T --no-deps --entrypoint sh init -c "
+		cd /state/generations && ln -s $1 .current.tmp && mv -T .current.tmp current"
+	sleep 1
+}
+swap_current proofx
+probe login-ok "$APP_USER" "$X"
+swap_current proofy
+probe login-ok "$APP_USER" "$Y"
+probe login-fails "$APP_USER" "$X"
+
 printf '\nall checks passed\n'
