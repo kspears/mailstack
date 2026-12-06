@@ -90,8 +90,13 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join,
 		// soft lets a comma-joined target list wrap between addresses instead of inside one.
-		"soft":       func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
-		"capitalize": func(s string) string { return strings.ToUpper(s[:1]) + s[1:] }}).ParseFS(templateFS, "templates/*.html")
+		"soft": func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
+		"capitalize": func(s string) string {
+			if s == "" {
+				return s
+			}
+			return strings.ToUpper(s[:1]) + s[1:]
+		}}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}

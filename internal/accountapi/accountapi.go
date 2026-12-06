@@ -186,7 +186,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) int {
 	}
 	o, err := s.verify(req.Address, req.Password)
 	if err != nil {
-		return reply(w, nil, err)
+		return reply(w, nil, s.mapError(err))
 	}
 	body, err := h(o, req)
 	return reply(w, body, s.mapError(err))
