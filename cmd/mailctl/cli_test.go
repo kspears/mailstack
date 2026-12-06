@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -157,5 +158,68 @@ func TestLostStoreIsNotSilentlyReplaced(t *testing.T) {
 	}
 	if code, _, _ := do("apply", "--nonsense"); code != 2 {
 		t.Errorf("bad apply flag: code %d", code)
+	}
+}
+
+func TestCLIAppPassword(t *testing.T) {
+	vars := map[string]string{
+		"MAILCTL_STATE": t.TempDir(), "MAILCTL_MAIL_ROOT": t.TempDir(), "MAILCTL_WATCHER": "off",
+		"MAILCTL_DOVECOT_UID": strconv.Itoa(os.Getuid()), "SUDO_USER": "alex",
+	}
+	getenv := func(k string) string { return vars[k] }
+	cli := func(stdin string, args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := run(args, getenv, strings.NewReader(stdin), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	const alice = "alice@example.test"
+	cli("", "domain", "add", "example.test")
+	if code, _, stderr := cli(pw+pw, "mailbox", "add", alice); code != 0 {
+		t.Fatal(stderr)
+	}
+
+	code, out, _ := cli("", "app-password", "add", alice, "--name", "Test", "--send")
+	lines := strings.Split(out, "\n")
+	if code != 0 || len(lines) != 4 || lines[0] != `ok: added app password "Test" for alice@example.test (can send)` ||
+		lines[1] != "App password, shown only now:" || !regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`).MatchString(lines[2]) {
+		t.Fatalf("add: code %d output %q", code, out)
+	}
+	secret := lines[2]
+
+	steps := []struct {
+		args   []string
+		stdin  string
+		code   int
+		stdout string // a regexp
+		stderr string
+	}{
+		{[]string{"app-password", "list", alice}, "", 0, `^Test\tcan send\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\tcli:alex\n$`, ""},
+		{[]string{"app-password", "add", "--name", "test", alice}, "", 1, `^$`, `error: alice@example.test already has an app password named "test"` + "\n"},
+		{[]string{"app-password", "add", alice, "--name", ""}, "", 1, `^$`, `error: the name must be 1 to 64 characters, with no control characters and no leading "-"` + "\n"},
+		{[]string{"app-password", "add", "bob@example.test", "--name", "X"}, "", 1, `^$`, "error: no mailbox bob@example.test\n"},
+		{[]string{"app-password", "add", alice, "--name", "Both", "--delete", "--send"}, "", 0, `^ok: added app password "Both" for alice@example.test \(can send and delete\)\n`, ""},
+		{[]string{"app-password", "revoke", alice, "nope"}, "", 1, `^$`, `error: alice@example.test has no app password named "nope"` + "\n"},
+		{[]string{"app-password", "revoke", alice, "test"}, "", 0, `^ok: revoked app password "Test" of alice@example.test\n$`, ""},
+		{[]string{"app-password", "revoke", alice, "--all"}, "", 0, `^ok: revoked 1 app passwords of alice@example.test\n$`, ""},
+		{[]string{"app-password", "revoke", alice, "--all"}, "", 0, `^ok: revoked 0 app passwords of alice@example.test\n$`, ""},
+		{[]string{"app-password", "list", alice}, "", 0, `^$`, ""},
+		{[]string{"app-password", "revoke", alice}, "", 2, `^$`, "error: usage: mailctl app-password "},
+		{[]string{"mailbox", "passwd", alice}, "abcd-efgh-ijkl-mnop\nabcd-efgh-ijkl-mnop\n", 1, `^$`, "error: password must not have the form of an app password\n"},
+	}
+	for _, s := range steps {
+		code, out, errOut := cli(s.stdin, s.args...)
+		if code != s.code || !regexp.MustCompile(s.stdout).MatchString(out) || !strings.HasPrefix(errOut, s.stderr) {
+			t.Errorf("%v: code %d stdout %q stderr %q; want code %d stdout ~%q stderr %q", s.args, code, out, errOut, s.code, s.stdout, s.stderr)
+		}
+	}
+
+	_, log, _ := cli("", "log")
+	for _, want := range []string{`apppassword\.add +alice@example\.test Test \(can send\)\n`, `apppassword\.revoke +alice@example\.test Test\n`} {
+		if !regexp.MustCompile(want).MatchString(log) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, secret) || strings.Contains(log, "SSHA256") {
+		t.Errorf("the log holds the password or its hash:\n%s", log)
 	}
 }

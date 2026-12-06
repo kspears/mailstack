@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -111,6 +112,8 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /mailboxes/password", s.mailboxPassword)
 	mux.HandleFunc("POST /mailboxes/state", s.mailboxState)
 	mux.HandleFunc("POST /mailboxes/remove", s.mailboxRemove)
+	mux.HandleFunc("POST /mailboxes/app-passwords/revoke", s.appPasswordRevoke)
+	mux.HandleFunc("POST /mailboxes/app-passwords/revoke-all", s.appPasswordRevokeAll)
 	mux.HandleFunc("GET /aliases", s.list("aliases", "Aliases", func(snap store.Snapshot) any { return snap.Aliases }))
 	mux.HandleFunc("GET /aliases/edit", s.aliasEdit)
 	mux.HandleFunc("POST /aliases/add", s.aliasAdd)
@@ -337,13 +340,32 @@ func (s *server) mailbox(w http.ResponseWriter, r *http.Request) (store.Mailbox,
 	return find(s, w, r, func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
 }
 
+// appPasswordRow is one app password as the mailbox page lists it.
+type appPasswordRow struct {
+	store.AppPassword
+	Access string
+}
+
 func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
-	if m, ok := s.mailbox(w, r); ok {
-		s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
-			store.Mailbox
-			States []store.State
-		}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}})
+	m, ok := s.mailbox(w, r)
+	if !ok {
+		return
 	}
+	list, err := s.admin.AppPasswords(m.Address)
+	if err != nil {
+		s.fail(w, "app passwords", err)
+		return
+	}
+	rows := make([]appPasswordRow, len(list))
+	for i, p := range list {
+		access := p.Access()
+		rows[i] = appPasswordRow{p, strings.ToUpper(access[:1]) + access[1:]}
+	}
+	s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
+		store.Mailbox
+		States       []store.State
+		AppPasswords []appPasswordRow
+	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, rows})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
@@ -407,6 +429,23 @@ func (s *server) mailboxRemove(w http.ResponseWriter, r *http.Request) {
 		return s.admin.RemoveMailbox(actor, r.PostFormValue("address"))
 	})
 }
+
+// appPasswordRevoke and appPasswordRevokeAll return to the mailbox's own page.
+func (s *server) appPasswordRevoke(w http.ResponseWriter, r *http.Request) {
+	addr := r.PostFormValue("address")
+	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) {
+		return s.admin.RevokeAppPasswordByID(actor, addr, r.PostFormValue("id"))
+	})
+}
+
+func (s *server) appPasswordRevokeAll(w http.ResponseWriter, r *http.Request) {
+	addr := r.PostFormValue("address")
+	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) {
+		return s.admin.RevokeAllAppPasswords(actor, addr)
+	})
+}
+
+func mailboxPage(addr string) string { return "/mailboxes/edit?address=" + url.QueryEscape(addr) }
 
 func samePassword(r *http.Request) (string, error) {
 	return validate.SamePassword(r.PostFormValue("password"), r.PostFormValue("password2"))

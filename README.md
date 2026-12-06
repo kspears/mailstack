@@ -37,6 +37,8 @@ watcher/status              written by the postfix watcher: which set it last ch
 watcher/heartbeat           rewritten by the postfix watcher on every pass; its mtime shows it is alive
 generations/<id>/           one complete set of generated files
   dovecot/users             passwd-file: address and hash; uid, gid and home are empty
+  dovecot/app/imap.1..10    passwd-file: app password slot n of each active mailbox
+  dovecot/app/smtp.1..10    the same, holding only the app passwords that can send
   postfix/domains           texthash: hosted domains
   postfix/mailboxes         texthash: deliverable addresses
   postfix/aliases           texthash: alias -> targets
@@ -48,6 +50,16 @@ generations/pending         relative symlink: a set waiting for postfix to accep
 `dovecot/users` carries no uid, gid or home, so the generated files depend on the store alone.
 Dovecot's `mail_uid`, `mail_gid` and `mail_home` settings own those, and `MAILCTL_MAIL_ROOT` is
 never rendered into a file.
+
+Each mailbox has up to 10 app passwords (`mailctl app-password`), one per numbered slot, and
+dovecot has one passdb per slot after the account password's, its file chosen by the
+protocol of the login. A line in `imap.n` for a password that cannot delete ends
+`userdb_acl_groups=nodelete`, which dovecot's ACL settings turn into "no delete, expunge or
+folder removal". All 20 files are written on every change, empty when unused, 0400 and owned
+by `MAILCTL_DOVECOT_UID` like `dovecot/users`. A generation from before app passwords has
+none of them and still matches the store. dovecot rereads a passwd-file only when its mtime
+second or size changes, so a change to any of these files waits until a later second than
+the generation in use was written.
 
 Postfix faces the internet, so it mounts only `generations/` (read-only) and `watcher/`
 (read-write); dovecot mounts only `generations/` (read-only). Neither sees `store.db` or
@@ -108,7 +120,7 @@ store is created as usual.
 | `MAILCTL_INDEX_ROOT` | `/var/vmail_index` | dovecot's indexes, `<root>/<address>`; written only by `mailbox purge-removed` |
 | `MAILCTL_APPLY_TIMEOUT` | `30s` | how long to wait for the watcher's `status` |
 | `MAILCTL_WATCHER` | unset | `off` skips the wait (tests, first bootstrap) |
-| `MAILCTL_DOVECOT_UID` | `999` | owner of `dovecot/users` (mode 0400), the `dovecot` user in the dovecot/dovecot image; see `Config.DovecotUID`. Needs the `CHOWN` capability wherever mailctl makes changes |
+| `MAILCTL_DOVECOT_UID` | `999` | owner of `dovecot/users` and `dovecot/app/*` (mode 0400), the `dovecot` user in the dovecot/dovecot image; see `Config.DovecotUID`. Needs the `CHOWN` capability wherever mailctl makes changes |
 
 The change log names the operator from `SUDO_USER`, then `USER`. A host wrapper that runs
 `docker compose run admin ...` must pass it in (`-e SUDO_USER`), or every CLI change is

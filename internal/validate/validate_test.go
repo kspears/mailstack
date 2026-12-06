@@ -194,3 +194,44 @@ func TestSamePassword(t *testing.T) {
 		t.Errorf("mismatch: %v", err)
 	}
 }
+
+func TestAppPasswordName(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Claude MCP", "Claude MCP"},
+		{"  Phone  ", "Phone"},
+		{"Ünïcødé 🙂", "Ünïcødé 🙂"},
+		{strings.Repeat("é", 64), strings.Repeat("é", 64)},
+		{"a-b", "a-b"},
+	} {
+		got, err := AppPasswordName(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("AppPasswordName(%q) = %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	for _, in := range []string{"", "   ", strings.Repeat("x", 65), "tab\there", "new\nline", "zero​width", "‮flip", "-x", " -x", "bad\xffutf8"} {
+		if _, err := AppPasswordName(in); err != ErrAppPasswordName {
+			t.Errorf("AppPasswordName(%q): %v, want the name error", in, err)
+		}
+	}
+	if want := `the name must be 1 to 64 characters, with no control characters and no leading "-"`; ErrAppPasswordName.Error() != want {
+		t.Errorf("name error text %q", ErrAppPasswordName)
+	}
+}
+
+func TestMailboxPassword(t *testing.T) {
+	if err := MailboxPassword("abcd-efgh-ijkl-mnop"); err == nil || err.Error() != "password must not have the form of an app password" {
+		t.Errorf("app-password form: %v", err)
+	}
+	for _, ok := range []string{"abcd-efgh-ijkl-mnopq", "Abcd-efgh-ijkl-mnop", "abcdefghijklmnop", "correct horse battery"} {
+		if err := MailboxPassword(ok); err != nil {
+			t.Errorf("MailboxPassword(%q): %v", ok, err)
+		}
+	}
+	if err := MailboxPassword("short"); err == nil || !strings.Contains(err.Error(), "at least 12") {
+		t.Errorf("short password: %v", err)
+	}
+	// Admin sign-in passwords keep the plain length rule.
+	if err := Password("abcd-efgh-ijkl-mnop"); err != nil {
+		t.Errorf("Password refused the app-password form: %v", err)
+	}
+}

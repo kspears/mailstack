@@ -57,12 +57,14 @@ type LogEntry struct {
 	Subject string
 }
 
-// Snapshot is the whole account set, every slice sorted by address.
+// Snapshot is the whole account set, every slice sorted by address; app passwords
+// by mailbox, then slot.
 type Snapshot struct {
-	Domains   []string
-	Mailboxes []Mailbox
-	Aliases   []Alias
-	Grants    []Grant
+	Domains      []string
+	Mailboxes    []Mailbox
+	Aliases      []Alias
+	Grants       []Grant
+	AppPasswords []AppPassword
 }
 
 // HoldsAccounts reports whether the snapshot has any domain, mailbox or alias.
@@ -113,7 +115,9 @@ CREATE TABLE log (
 	subject TEXT NOT NULL
 );`
 
-var migrations = []string{schema}
+// migrations are applied in order; a store's user_version counts how many it has.
+// Append only.
+var migrations = []string{schema, authSchema, appPasswordSchema}
 
 type Store struct{ db *sql.DB }
 
@@ -182,6 +186,9 @@ func (s *Store) migrate() error {
 	var v int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
+	}
+	if v > len(migrations) {
+		return fmt.Errorf("the account store is at schema version %d but this mailctl knows only %d; it was written by a newer mailctl, so use that one (or restore a backup made by this one)", v, len(migrations))
 	}
 	for ; v < len(migrations); v++ {
 		tx, err := s.db.Begin()
@@ -286,14 +293,18 @@ func snapshot(q querier) (Snapshot, error) {
 	}); err != nil {
 		return snap, err
 	}
-	err := scan(q, "SELECT mailbox, address FROM sendas ORDER BY mailbox, address", func(r *sql.Rows) error {
+	if err := scan(q, "SELECT mailbox, address FROM sendas ORDER BY mailbox, address", func(r *sql.Rows) error {
 		var g Grant
 		if err := r.Scan(&g.Mailbox, &g.Address); err != nil {
 			return err
 		}
 		snap.Grants = append(snap.Grants, g)
 		return nil
-	})
+	}); err != nil {
+		return snap, err
+	}
+	apps, err := appPasswords(q)
+	snap.AppPasswords = apps
 	return snap, err
 }
 
@@ -333,9 +344,10 @@ func (t *Tx) Rollback() {
 
 func (t *Tx) Snapshot() (Snapshot, error) { return snapshot(t.tx) }
 
-// Clear deletes every domain, mailbox, alias and send-as grant. The change log stays.
+// Clear deletes every domain, mailbox, alias, send-as grant and app password. The change
+// log stays.
 func (t *Tx) Clear() error {
-	for _, table := range []string{"sendas", "alias_targets", "aliases", "mailboxes", "domains"} {
+	for _, table := range []string{"app_passwords", "sendas", "alias_targets", "aliases", "mailboxes", "domains"} {
 		if _, err := t.tx.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
@@ -370,7 +382,7 @@ func (t *Tx) SetState(address string, state State) error {
 	return err
 }
 
-// RemoveMailbox also removes the mailbox's send-as grants.
+// RemoveMailbox also removes the mailbox's send-as grants and app passwords.
 func (t *Tx) RemoveMailbox(address string) error {
 	_, err := t.tx.Exec("DELETE FROM mailboxes WHERE address = ?", address)
 	return err

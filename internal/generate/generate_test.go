@@ -31,7 +31,14 @@ func fixture() store.Snapshot {
 }
 
 func TestRender(t *testing.T) {
-	got := Render(fixture())
+	snap := fixture()
+	snap.AppPasswords = []store.AppPassword{
+		{Mailbox: "alice@example.test", Slot: 1, Hash: "{SSHA256}a1"},
+		{Mailbox: "alice@example.test", Slot: 3, Hash: "{SSHA256}a3", CanSend: true, CanDelete: true},
+		{Mailbox: "bob@example.test", Slot: 1, Hash: "{SSHA256}b1", CanSend: true},
+		{Mailbox: "dave@example.org", Slot: 2, Hash: "{SSHA256}d2", CanSend: true},
+	}
+	got := Render(snap)
 	want := Files{
 		FileUsers: "alice@example.test:{BLF-CRYPT}$2y$10$aaa::::::\n" +
 			"bob@example.test:{BLF-CRYPT}$2y$10$bbb::::::nologin=y\n" +
@@ -45,6 +52,17 @@ func TestRender(t *testing.T) {
 			"info@example.test alice@example.test\n" +
 			"sales@example.test dave@example.org\n" +
 			"team@example.test alice@example.test\n",
+		// Only active mailboxes; the nodelete group only on imap lines without "can delete".
+		AppFile("imap", 1): "alice@example.test:{SSHA256}a1::::::userdb_acl_groups=nodelete\n",
+		AppFile("imap", 2): "dave@example.org:{SSHA256}d2::::::userdb_acl_groups=nodelete\n",
+		AppFile("imap", 3): "alice@example.test:{SSHA256}a3::::::\n",
+		AppFile("smtp", 2): "dave@example.org:{SSHA256}d2::::::\n",
+		AppFile("smtp", 3): "alice@example.test:{SSHA256}a3::::::\n",
+	}
+	for _, name := range appFiles {
+		if _, ok := want[name]; !ok {
+			want[name] = ""
+		}
 	}
 	for name, w := range want {
 		if got[name] != w {

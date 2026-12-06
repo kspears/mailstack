@@ -285,7 +285,7 @@ func grant(mailbox, address string) (store.Grant, error) {
 }
 
 func hashChecked(password string) (string, error) {
-	if err := validate.Password(password); err != nil {
+	if err := validate.MailboxPassword(password); err != nil {
 		return "", err
 	}
 	return store.HashPassword(password)

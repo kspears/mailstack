@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,22 +34,29 @@ type Config struct {
 	// and postfix, which also mounts the generations, cannot. ConfigFromEnv always sets it;
 	// 0, for a Config built in a test, leaves the owner as written.
 	DovecotUID int
-	Timeout    time.Duration
-	Poll       time.Duration
-	Now        func() time.Time
+	// GenerationGap keeps a new generation's files out of the second in which the
+	// generation in use was written. dovecot rereads a passwd-file only when its mtime, in
+	// whole seconds, or its size changes, so a changed password of the same length written
+	// within the same second would leave the old one valid. ConfigFromEnv sets one second;
+	// 0, for a Config built in a test, waits for nothing.
+	GenerationGap time.Duration
+	Timeout       time.Duration
+	Poll          time.Duration
+	Now           func() time.Time
 }
 
 // ConfigFromEnv reads MAILCTL_* settings through getenv.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		State:      cmp.Or(getenv("MAILCTL_STATE"), "/data/mailstack"),
-		MailRoot:   cmp.Or(getenv("MAILCTL_MAIL_ROOT"), "/var/vmail"),
-		IndexRoot:  cmp.Or(getenv("MAILCTL_INDEX_ROOT"), "/var/vmail_index"),
-		WatcherOff: getenv("MAILCTL_WATCHER") == "off",
-		DovecotUID: defaultDovecotUID,
-		Timeout:    30 * time.Second,
-		Poll:       100 * time.Millisecond,
-		Now:        time.Now,
+		State:         cmp.Or(getenv("MAILCTL_STATE"), "/data/mailstack"),
+		MailRoot:      cmp.Or(getenv("MAILCTL_MAIL_ROOT"), "/var/vmail"),
+		IndexRoot:     cmp.Or(getenv("MAILCTL_INDEX_ROOT"), "/var/vmail_index"),
+		WatcherOff:    getenv("MAILCTL_WATCHER") == "off",
+		DovecotUID:    defaultDovecotUID,
+		GenerationGap: time.Second,
+		Timeout:       30 * time.Second,
+		Poll:          100 * time.Millisecond,
+		Now:           time.Now,
 	}
 	if s := getenv("MAILCTL_APPLY_TIMEOUT"); s != "" {
 		d, err := time.ParseDuration(s)
@@ -149,17 +157,37 @@ func (a *Admin) IndexPath(address string) string {
 
 type change struct{ action, subject, summary string }
 
+// changes is a change with further change-log entries written in the same
+// transaction, such as one per app password a "revoke all" removes. none means
+// nothing changed: no generation is written and nothing is logged.
+type changes struct {
+	change
+	more []logLine
+	none bool
+}
+
+type logLine struct{ action, subject string }
+
 // change runs fn in a store transaction and applies the result as a new
 // generation. Either both the store and the daemons' files move, or neither.
 // It refuses to run when the files in use are not what the store renders.
 func (a *Admin) change(actor string, fn func(tx *store.Tx, snap store.Snapshot) (change, error)) (string, error) {
+	return a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
+		c, err := fn(tx, snap)
+		return changes{change: c}, err
+	})
+}
+
+// changeMany is change for a change that logs several entries, or may turn out to be
+// none at all.
+func (a *Admin) changeMany(actor string, fn func(tx *store.Tx, snap store.Snapshot) (changes, error)) (string, error) {
 	return a.run(actor, a.requireCurrentMatches, fn)
 }
 
 // run is the one pipeline every change takes, under the lock and in one store
 // transaction: guard looks at the store as it was, fn changes it, then the result
 // is validated, applied as one generation and committed.
-func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *store.Tx, snap store.Snapshot) (change, error)) (string, error) {
+func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *store.Tx, snap store.Snapshot) (changes, error)) (string, error) {
 	unlock, err := a.lock()
 	if err != nil {
 		return "", err
@@ -181,6 +209,9 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err != nil {
 		return "", err
 	}
+	if c.none {
+		return c.summary, nil
+	}
 	after, err := tx.Snapshot()
 	if err != nil {
 		return "", err
@@ -188,8 +219,10 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err := validate.Consistency(after); err != nil {
 		return "", err
 	}
-	if err := tx.Log(a.cfg.Now(), actor, c.action, c.subject); err != nil {
-		return "", err
+	for _, l := range append([]logLine{{c.action, c.subject}}, c.more...) {
+		if err := tx.Log(a.cfg.Now(), actor, l.action, l.subject); err != nil {
+			return "", err
+		}
 	}
 	id, err := a.deploy(Render(after))
 	if err != nil {
@@ -225,8 +258,8 @@ func (a *Admin) Apply(actor string, publishEmpty bool) (string, error) {
 		}
 		return errors.New("the account store is empty but the files in use are not; refusing to remove every account. Restore store.db from backup, or pass --publish-empty if this is intended")
 	}
-	return a.run(actor, guard, func(*store.Tx, store.Snapshot) (change, error) {
-		return change{"apply", "-", "applied current account set"}, nil
+	return a.run(actor, guard, func(*store.Tx, store.Snapshot) (changes, error) {
+		return changes{change: change{"apply", "-", "applied current account set"}}, nil
 	})
 }
 
@@ -402,6 +435,7 @@ func readWatcherStatus(path string) string {
 // deploy writes and checks a generation, then waits for the watcher to accept it.
 // On any failure the generation and pending link are gone and current is untouched.
 func (a *Admin) deploy(files Files) (string, error) {
+	a.waitPastCurrent(files)
 	id := files.ID(a.cfg.Now())
 	tmp := filepath.Join(a.gens, ".tmp-"+id)
 	if err := writeGeneration(tmp, files, a.cfg.DovecotUID); err != nil {
@@ -434,6 +468,31 @@ func (a *Admin) deploy(files Files) (string, error) {
 		return "", err
 	}
 	return id, nil
+}
+
+// waitPastCurrent sleeps, when files changes anything dovecot reads, until
+// GenerationGap past the start of the second in which the generation in use was
+// written. Every generation that changes dovecot's files then lands in a later second
+// than the one before, so dovecot never mistakes it for a file it has already loaded.
+// It runs under the lock, so no other generation can be written meanwhile.
+func (a *Admin) waitPastCurrent(files Files) {
+	if a.cfg.GenerationGap <= 0 {
+		return
+	}
+	have, exists, err := a.currentFiles()
+	if !exists || err != nil {
+		return
+	}
+	if !slices.ContainsFunc(fileNames, func(n string) bool { return isSecretFile(n) && have[n] != files[n] }) {
+		return
+	}
+	fi, err := os.Stat(filepath.Join(a.gens, "current", FileUsers))
+	if err != nil {
+		return
+	}
+	if d := time.Until(fi.ModTime().Truncate(time.Second).Add(a.cfg.GenerationGap)); d > 0 {
+		time.Sleep(d)
+	}
 }
 
 func (a *Admin) wait(id string) error {
@@ -493,8 +552,9 @@ func (a *Admin) prune() {
 }
 
 // writeGeneration writes every file and makes the result durable: the files are
-// fsynced, then the directories that hold them. dovecot/users is 0400 and owned by
-// dovecotUID (see Config.DovecotUID); everything else is 0644.
+// fsynced, then the directories that hold them. dovecot/users and the app password
+// files are 0400 and owned by dovecotUID (see Config.DovecotUID); everything else is
+// 0644.
 func writeGeneration(dir string, files Files, dovecotUID int) error {
 	for _, name := range fileNames {
 		path := filepath.Join(dir, name)
@@ -502,14 +562,14 @@ func writeGeneration(dir string, files Files, dovecotUID int) error {
 			return err
 		}
 		mode, uid := os.FileMode(0o644), 0
-		if name == FileUsers {
+		if isSecretFile(name) {
 			mode, uid = 0o400, dovecotUID
 		}
 		if err := writeSynced(path, files[name], mode, uid); err != nil {
 			return err
 		}
 	}
-	for _, d := range []string{filepath.Join(dir, "dovecot"), filepath.Join(dir, "postfix"), dir} {
+	for _, d := range []string{filepath.Join(dir, appDir), filepath.Join(dir, "dovecot"), filepath.Join(dir, "postfix"), dir} {
 		if err := os.Chmod(d, 0o755); err != nil {
 			return err
 		}

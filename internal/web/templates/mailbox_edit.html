@@ -20,6 +20,22 @@
 <p class="muted">Receive-only delivers mail but cannot log in.</p>
 <button type="submit">Change state</button>
 </form>
+<h2>App passwords</h2>
+{{if .AppPasswords}}<div class="scroll"><table class="list">
+<thead><tr><th>Name</th><th>Access</th><th>Created</th><th>Created by</th><th></th></tr></thead>
+<tbody>{{range .AppPasswords}}<tr><td>{{.Name}}</td><td>{{.Access}}</td><td>{{stamp .Created}}</td><td>{{.CreatedBy}}</td><td><form method="post" action="/mailboxes/app-passwords/revoke">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<button class="danger" type="submit">Revoke</button>
+</form></td></tr>
+{{end}}</tbody>
+</table></div>
+<form method="post" action="/mailboxes/app-passwords/revoke-all">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{.Address}}">
+<button class="danger" type="submit">Revoke all</button>
+</form>{{else}}<p>No app passwords.</p>{{end}}
 <a class="button danger" href="/mailboxes/remove?address={{.Address}}">Remove mailbox...</a>
 {{end}}
 <a class="button plain" href="/mailboxes">Back to mailboxes</a>

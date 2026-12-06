@@ -128,13 +128,16 @@ docker compose exec -T dovecot sh -c '
 
 step "only dovecot's auth process can read the password hashes; search and reindexing still work"
 users=/data/mailstack/generations/current/dovecot/users
+app1=/data/mailstack/generations/current/dovecot/app/imap.1
 # Every generation, including the bootstrap one: 0400, owned by 999 (dovecot in its image).
+# The same for the app-password slot files beside them.
 docker compose exec -T postfix sh -c '
 	all=$(find /data/mailstack/generations -path "*/dovecot/users" | wc -l)
-	bad=$(find /data/mailstack/generations -path "*/dovecot/users" ! \( -perm 0400 -user 999 -group 0 \))
-	[ "$all" -gt 0 ] || { echo "FAIL: no dovecot/users files found"; exit 1; }
-	[ -z "$bad" ] || { echo "FAIL: users files with the wrong owner or mode: $bad"; exit 1; }
-	echo "dovecot/users: 0400 999:root in all $all generations"'
+	apps=$(find /data/mailstack/generations -path "*/dovecot/app/*" -type f | wc -l)
+	bad=$(find /data/mailstack/generations \( -path "*/dovecot/users" -o -path "*/dovecot/app/*" -type f \) ! \( -perm 0400 -user 999 -group 0 \))
+	[ "$all" -gt 0 ] && [ "$apps" -gt 0 ] || { echo "FAIL: no dovecot/users or app slot files found"; exit 1; }
+	[ -z "$bad" ] || { echo "FAIL: password files with the wrong owner or mode: $bad"; exit 1; }
+	echo "dovecot/users and dovecot/app/*: 0400 999:root in all $all generations ($apps slot files)"'
 # Each denial must be for permission, not because the user or file is missing: the same
 # process reads a world-readable file beside it first.
 denied() { # <label> <service> <command...>
@@ -142,13 +145,15 @@ denied() { # <label> <service> <command...>
 	shift 2
 	docker compose exec -T "$svc" "$@" cat /data/mailstack/generations/current/postfix/domains >/dev/null ||
 		{ echo "FAIL: $label cannot read even postfix/domains"; exit 1; }
-	if out=$(docker compose exec -T "$svc" "$@" cat "$users" 2>&1 >/dev/null); then
-		echo "FAIL: $label can read the password hashes"; exit 1
-	fi
-	case "$out" in
-		*"Permission denied"*) echo "$label: cannot read dovecot/users" ;;
-		*) echo "FAIL: $label failed to read dovecot/users for another reason: $out"; exit 1 ;;
-	esac
+	for f in "$users" "$app1"; do
+		if out=$(docker compose exec -T "$svc" "$@" cat "$f" 2>&1 >/dev/null); then
+			echo "FAIL: $label can read the password hashes in $f"; exit 1
+		fi
+		case "$out" in
+			*"Permission denied"*) echo "$label: cannot read $f" ;;
+			*) echo "FAIL: $label failed to read $f for another reason: $out"; exit 1 ;;
+		esac
+	done
 }
 # The postfix processes that face the internet run as postfix.
 denied "postfix user" postfix setpriv --reuid=postfix --regid=postfix --init-groups
@@ -212,25 +217,17 @@ esac
 case "$ui_log" in *198.51.100.9*) echo "FAIL: the forged address reached the log"; exit 1 ;; esac
 
 # --- App passwords ---------------------------------------------------------------------------
-# Until mailctl renders them, the slot files are written by hand into the current generation.
-# This section runs last: any mailctl change writes a generation without them.
 APP_USER=carol@example.test
 WRONG="wrong-$PASSWORD"
-APP_SRC="$KEYS/app"
-# In the app-password form; only the letters a to p, which is enough for a test.
-app_password() {
-	local s
-	s=$(openssl rand -hex 8 | tr 0-9a-f a-p)
-	echo "${s:0:4}-${s:4:4}-${s:8:4}-${s:12:4}"
-}
-# Copies $APP_SRC into the current generation's dovecot/app, as root with only CHOWN, like
-# mailctl's 0400 files owned by dovecot. dovecot looks at a changed passwd-file at most once a
-# second, so wait one before the next login.
-publish_slots() {
-	docker compose run --rm -T --no-deps -v "$PWD/$APP_SRC:/app-src:ro" --entrypoint sh init -c '
-		d=/state/generations/$(readlink /state/generations/current)/dovecot/app
-		mkdir -p "$d" && rm -f "$d"/* && cp /app-src/* "$d"/ && chmod 0400 "$d"/* && chown 999:0 "$d"/*'
-	sleep 1
+# Creates an app password with mailctl and prints it: the last of the three lines mailctl prints.
+add_app_password() { # <name> [--send] [--delete]
+	local name=$1 out
+	shift
+	out=$(mailctl app-password add "$APP_USER" --name "$name" "$@")
+	case "$out" in
+		"ok: added app password \"$name\""*) printf '%s\n' "$out" | tail -n 1 ;;
+		*) echo "FAIL: mailctl app-password add $name printed: $out" >&2; exit 1 ;;
+	esac
 }
 dovecot_log() { docker compose logs --no-color --no-log-prefix dovecot; }
 postfix_log() { docker compose logs --no-color --no-log-prefix postfix; }
@@ -246,34 +243,34 @@ account_unchanged() {
 	postfix_log | probe log-matches postfix "$APP_USER" "$2"
 }
 
-step "app passwords: a generation with no slot files leaves account logins as they are"
+step "app passwords: empty slot files leave account logins as they are"
 printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$APP_USER" --name Carol
-mkdir -p "$APP_SRC"
 account_unchanged 1 2
 
-step "app passwords: empty slot files leave account logins as they are"
-for n in $(seq 1 10); do : >"$APP_SRC/imap.$n"; : >"$APP_SRC/smtp.$n"; done
-publish_slots
+step "app passwords: a generation from before app passwords, with no slot files, is no different"
+docker compose run --rm -T --no-deps --entrypoint sh init -c '
+	rm -r "/state/generations/$(readlink /state/generations/current)/dovecot/app"'
+sleep 1
 account_unchanged 2 4
 
 step "app passwords: the account password and ten app passwords log in as one address"
 # Slot 1: no send, no delete. Slot 2: send and delete. Slot 3: no send, no delete, after a
-# can-delete slot. Slots 4 to 10: no delete; slot 4 can send.
+# can-delete slot. Slots 4 to 10: no delete; slot 4 can send. mailctl fills the lowest free
+# slot, so the order of creation decides the slot.
 declare -a APW
-for n in $(seq 1 10); do APW[n]=$(app_password); done
-HASH=($(probe ssha256 "${APW[@]}"))
-for n in $(seq 1 10); do
-	line="$APP_USER:${HASH[n - 1]}::::::"
-	case $n in
-		2) printf '%s\n' "$line" >"$APP_SRC/imap.$n" ;;
-		*) printf '%s\n' "${line}userdb_acl_groups=nodelete" >"$APP_SRC/imap.$n" ;;
-	esac
-	case $n in
-		2 | 4) printf '%s\n' "$line" >"$APP_SRC/smtp.$n" ;;
-		*) : >"$APP_SRC/smtp.$n" ;;
-	esac
-done
-publish_slots
+APW[1]=$(add_app_password "Slot 1")
+APW[2]=$(add_app_password "Slot 2" --send --delete)
+APW[3]=$(add_app_password "Slot 3")
+APW[4]=$(add_app_password "Slot 4" --send)
+for n in $(seq 5 10); do APW[n]=$(add_app_password "Slot $n"); done
+listed=$(mailctl app-password list "$APP_USER" | wc -l | tr -d ' ')
+[ "$listed" = 10 ] || { echo "FAIL: mailctl lists $listed app passwords, not 10"; exit 1; }
+out=$(mailctl app-password add "$APP_USER" --name Eleventh 2>&1 || true)
+case "$out" in
+	*"already has 10 app passwords; revoke one first"*) echo "ok: an eleventh is refused" ;;
+	*) echo "FAIL: an eleventh app password was not refused: $out"; exit 1 ;;
+esac
+sleep 1
 for n in $(seq 1 10); do probe login-ok "$APP_USER" "${APW[n]}"; done
 account_unchanged 3 6
 
@@ -304,33 +301,31 @@ other=$(dovecot_log | grep -E 'Error: acl' | grep -v 'No local acl file path' ||
 [ -z "$other" ] || { echo "FAIL: unexpected acl errors: $other"; exit 1; }
 echo "ok: $(dovecot_log | grep -c 'No local acl file path') known nested-create line(s), nothing else"
 
-step "app passwords: back-to-back generations change one slot, same size"
-# Each mailctl change is a new generation directory behind the same path, and dovecot reloads
-# a passwd-file only when its mtime (in seconds) or size changes. Two generations written in
-# the same second with a same-size file kept the old password live, so generations must be
-# written at least a second apart; this writes them that way and checks the new one wins.
-X=$(app_password) Y=$(app_password)
-XY=($(probe ssha256 "$X" "$Y"))
-docker compose run --rm -T --no-deps --cap-add DAC_OVERRIDE --cap-add FOWNER \
-	-e LX="$APP_USER:${XY[0]}::::::userdb_acl_groups=nodelete" \
-	-e LY="$APP_USER:${XY[1]}::::::userdb_acl_groups=nodelete" \
-	--entrypoint sh init -c '
-	cd /state/generations
-	cur=$(readlink current)
-	cp -a "$cur" proofx && cp -a "$cur" proofy
-	printf "%s\n" "$LX" >proofx/dovecot/app/imap.5
-	sleep 1
-	printf "%s\n" "$LY" >proofy/dovecot/app/imap.5
-	stat -c "%n mtime=%Y size=%s" proofx/dovecot/app/imap.5 proofy/dovecot/app/imap.5'
-swap_current() {
-	docker compose run --rm -T --no-deps --entrypoint sh init -c "
-		cd /state/generations && ln -s $1 .current.tmp && mv -T .current.tmp current"
-	sleep 1
-}
-swap_current proofx
+step "app passwords: revoked at once, and a back-to-back replacement in the same slot wins"
+# dovecot rereads a passwd-file only when its mtime (in seconds) or size changes. X and Y
+# land in slot 5 as same-size lines; mailctl writes each generation in a later second than
+# the one in use, so Y replaces X even with no pause between the two commands.
+expect_ok mailctl app-password revoke "$APP_USER" "Slot 5"
+X=$(add_app_password X)
+sleep 1
 probe login-ok "$APP_USER" "$X"
-swap_current proofy
+probe login-fails "$APP_USER" "${APW[5]}"
+expect_ok mailctl app-password revoke "$APP_USER" X
+Y=$(add_app_password Y)
+sleep 1
 probe login-ok "$APP_USER" "$Y"
 probe login-fails "$APP_USER" "$X"
+expect_ok mailctl app-password revoke "$APP_USER" --all
+sleep 1
+probe login-fails "$APP_USER" "$Y"
+probe login-fails "$APP_USER" "${APW[2]}"
+
+step "app passwords: the change log names them and holds no password"
+log=$(mailctl log)
+for n in 1 2 3 4; do case "$log" in *"apppassword.add"*"$APP_USER Slot $n ("*) ;; *) echo "FAIL: no add entry for Slot $n"; exit 1 ;; esac; done
+for p in "${APW[@]}" "$X" "$Y"; do
+	case "$log" in *"$p"*) echo "FAIL: the change log holds an app password"; exit 1 ;; esac
+done
+echo "ok: change log has the entries and no password"
 
 printf '\nall checks passed\n'

@@ -33,6 +33,7 @@ func (u usageError) Error() string { return "usage: mailctl " + string(u) }
 const usage = `mailctl mailbox list|add|passwd|state|remove ...
        mailctl alias list|add|set|remove ...
        mailctl sendas list|add|remove ...
+       mailctl app-password list|add|revoke ...
        mailctl domain list|add|remove ...
        mailctl admin list|add|reset|remove ...
        mailctl log | apply [--publish-empty] | serve | import-mailcow | learn --controller <url> --password-file <path> spam|ham | install-self <directory>`
@@ -76,7 +77,7 @@ func (e *env) dispatch(args []string) error {
 	case "apply":
 		return e.apply(rest)
 	}
-	if !slices.Contains([]string{"mailbox", "alias", "sendas", "domain", "admin", "log"}, cmd) {
+	if !slices.Contains([]string{"mailbox", "alias", "sendas", "app-password", "domain", "admin", "log"}, cmd) {
 		return usageError(usage)
 	}
 	cfg, err := generate.ConfigFromEnv(e.getenv)
@@ -95,6 +96,8 @@ func (e *env) dispatch(args []string) error {
 		return e.alias(admin, rest)
 	case "sendas":
 		return e.sendas(admin, rest)
+	case "app-password":
+		return e.appPassword(admin, rest)
 	case "domain":
 		return e.domain(admin, rest)
 	case "admin":
@@ -232,6 +235,55 @@ func (e *env) sendas(a *generate.Admin, args []string) error {
 		return e.ok(a.AddSendAs(actor, rest[0], rest[1]))
 	case args[0] == "remove" && len(rest) == 2:
 		return e.ok(a.RemoveSendAs(actor, rest[0], rest[1]))
+	}
+	return usageError(u)
+}
+
+// appPassword manages a mailbox's app passwords. add prints the password: the only
+// time it is ever shown.
+func (e *env) appPassword(a *generate.Admin, args []string) error {
+	const u = `app-password list <address>|add <address> --name "<name>" [--send] [--delete]|revoke <address> "<name>"|revoke <address> --all`
+	if len(args) == 0 {
+		return usageError(u)
+	}
+	var name string
+	var canSend, canDelete, all bool
+	fs := flag.NewFlagSet("app-password", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	switch args[0] {
+	case "add":
+		fs.StringVar(&name, "name", "", "")
+		fs.BoolVar(&canSend, "send", false, "")
+		fs.BoolVar(&canDelete, "delete", false, "")
+	case "revoke":
+		fs.BoolVar(&all, "all", false, "")
+	}
+	pos, err := parseInterspersed(fs, args[1:])
+	if err != nil {
+		return usageError(u)
+	}
+	actor := e.actor()
+	switch {
+	case args[0] == "list" && len(pos) == 1:
+		list, err := a.AppPasswords(pos[0])
+		if err != nil {
+			return err
+		}
+		for _, p := range list {
+			fmt.Fprintf(e.stdout, "%s\t%s\t%s\t%s\n", p.Name, p.Access(), p.Created.UTC().Format(time.RFC3339), p.CreatedBy)
+		}
+		return nil
+	case args[0] == "add" && len(pos) == 1:
+		summary, secret, err := a.AddAppPassword(actor, pos[0], name, canSend, canDelete)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.stdout, "ok: %s\nApp password, shown only now:\n%s\n", summary, secret)
+		return nil
+	case args[0] == "revoke" && all && len(pos) == 1:
+		return e.ok(a.RevokeAllAppPasswords(actor, pos[0]))
+	case args[0] == "revoke" && !all && len(pos) == 2:
+		return e.ok(a.RevokeAppPassword(actor, pos[0], pos[1]))
 	}
 	return usageError(u)
 }
