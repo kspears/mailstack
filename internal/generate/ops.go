@@ -135,17 +135,16 @@ func (a *Admin) ChangeOwnPassword(actor, address, password string, revokeAll boo
 		if err := tx.SetHash(addr, hash); err != nil {
 			return changes{}, err
 		}
-		c := changes{change: change{"mailbox.passwd", addr, "changed password for " + addr}}
+		c := changes{"changed password for " + addr, []logLine{{"mailbox.passwd", addr}}}
 		if !revokeAll {
 			return c, nil
 		}
-		for _, p := range appPasswordsOf(snap, addr) {
-			if err := tx.RemoveAppPassword(p.ID); err != nil {
-				return changes{}, err
-			}
-			c.more = append(c.more, logLine{"apppassword.revoke", addr + " " + p.Name})
+		logs, err := removeAppPasswords(tx, snap, addr)
+		if err != nil {
+			return changes{}, err
 		}
-		revoked = len(c.more)
+		revoked = len(logs)
+		c.log = append(c.log, logs...)
 		return c, nil
 	})
 	if err != nil {
@@ -335,6 +334,16 @@ func refuseIfTargeted(snap store.Snapshot, address string) error {
 		return fmt.Errorf("cannot remove %s: alias %s still delivers to it; remove or retarget the alias first", address, strings.Join(by, ", "))
 	}
 	return nil
+}
+
+// ActiveMailbox returns the mailbox at address when it is active, the one state in which
+// its owner may log in or use the account API.
+func ActiveMailbox(snap store.Snapshot, address string) (store.Mailbox, bool) {
+	i := slices.IndexFunc(snap.Mailboxes, func(m store.Mailbox) bool { return m.Address == address })
+	if i < 0 || snap.Mailboxes[i].State != store.Active {
+		return store.Mailbox{}, false
+	}
+	return snap.Mailboxes[i], true
 }
 
 func hasMailbox(snap store.Snapshot, address string) bool {

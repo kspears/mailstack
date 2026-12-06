@@ -15,10 +15,7 @@ func TestAppPasswordSecretAndHash(t *testing.T) {
 	form := regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
 	seen := map[string]bool{}
 	for range 50 {
-		s, err := NewAppPasswordSecret()
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := NewAppPasswordSecret()
 		if !form.MatchString(s) || seen[s] {
 			t.Fatalf("secret %q: wrong form or repeated", s)
 		}

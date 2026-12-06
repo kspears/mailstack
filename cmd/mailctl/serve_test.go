@@ -62,14 +62,23 @@ func TestServeNeedsAPIKey(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"unset", "", "MAILCTL_API_KEY_FILE is not set"},
 		{"missing", filepath.Join(dir, "nope"), "MAILCTL_API_KEY_FILE: open"},
-		{"not base64", write("bad", "not base64 at all!\n"), "must hold the base64 text of at least 32 random bytes"},
+		{"not base64", write("bad", "not-base64-at-all!\n"), "must hold the base64 text of at least 32 random bytes"},
 		{"too short", write("short", base64.StdEncoding.EncodeToString(make([]byte, 31))+"\n"), "must hold the base64 text of at least 32 random bytes"},
+		{"wrapped", write("wrapped", base64.StdEncoding.EncodeToString(make([]byte, 48))[:32]+"\n"+base64.StdEncoding.EncodeToString(make([]byte, 48))[32:]+"\n"), "on one line"},
 	} {
 		vars := map[string]string{"MAILCTL_ADMIN_HOST": "admin.example.test", "MAILCTL_TRUSTED_PROXY": "10.0.0.2",
 			"MAILCTL_STATE": t.TempDir(), "MAILCTL_API_LISTEN": "127.0.0.1:0", "MAILCTL_API_KEY_FILE": tc.file}
 		e := &env{getenv: func(k string) string { return vars[k] }, stdout: new(strings.Builder)}
 		if err := e.serve(nil); err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "MAILCTL_API_KEY_FILE") {
 			t.Errorf("%s: error %v, want one naming MAILCTL_API_KEY_FILE and containing %q", tc.name, err, tc.want)
+		}
+	}
+	for _, listen := range []string{":8081", "0.0.0.0:8081", "[::]:8081", "8081"} {
+		vars := map[string]string{"MAILCTL_ADMIN_HOST": "admin.example.test", "MAILCTL_TRUSTED_PROXY": "10.0.0.2",
+			"MAILCTL_STATE": t.TempDir(), "MAILCTL_API_LISTEN": listen, "MAILCTL_API_KEY_FILE": write("ok", base64.StdEncoding.EncodeToString(make([]byte, 32)))}
+		e := &env{getenv: func(k string) string { return vars[k] }, stdout: new(strings.Builder)}
+		if err := e.serve(nil); err == nil || !strings.Contains(err.Error(), "MAILCTL_API_LISTEN must name one address") {
+			t.Errorf("listen %q: error %v, want it refused", listen, err)
 		}
 	}
 	key, err := accountapi.ReadKey(write("good", "  "+base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"))

@@ -99,19 +99,16 @@ func NewAppPasswordID() string { return strings.ToLower(rand.Text()) }
 
 // NewAppPasswordSecret returns 16 random lower-case letters in four groups of four
 // joined by hyphens, the only form an app password takes.
-func NewAppPasswordSecret() (string, error) {
+func NewAppPasswordSecret() string {
 	var b strings.Builder
 	for i := range 16 {
 		if i > 0 && i%4 == 0 {
 			b.WriteByte('-')
 		}
-		n, err := rand.Int(rand.Reader, big.NewInt(26))
-		if err != nil {
-			return "", err
-		}
+		n, _ := rand.Int(rand.Reader, big.NewInt(26)) // crypto/rand.Reader never fails
 		b.WriteByte(byte('a' + n.Int64()))
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // HashAppPassword returns a dovecot {SSHA256} hash with a 16-byte salt. The password is

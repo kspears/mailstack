@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -161,7 +162,7 @@ func TestRequestShape(t *testing.T) {
 
 func TestWrongPasswordLooksTheSame(t *testing.T) {
 	a := newAPI(t, generate.Config{})
-	_, secret, err := a.admin.AddAppPassword("cli:test", bob, "Phone", true, true)
+	_, _, secret, err := a.admin.AddAppPassword("cli:test", bob, "Phone", true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,18 +190,9 @@ func TestWrongPasswordLooksTheSame(t *testing.T) {
 			t.Errorf("log line has the admin ban rule's form: %q", l)
 		}
 	}
-	if !slicesContains(a.logs, `account api: wrong password for address="alice@example.test"`) {
+	if !slices.Contains(a.logs, `account api: wrong password for address="alice@example.test"`) {
 		t.Errorf("no wrong-password line for alice in %q", a.logs)
 	}
-}
-
-func slicesContains(lines []string, want string) bool {
-	for _, l := range lines {
-		if l == want {
-			return true
-		}
-	}
-	return false
 }
 
 func TestAppPasswordLifecycle(t *testing.T) {
@@ -275,7 +267,7 @@ func TestAppPasswordLifecycle(t *testing.T) {
 func TestPasswordChange(t *testing.T) {
 	a := newAPI(t, generate.Config{})
 	for _, name := range []string{"Phone", "Laptop"} {
-		if _, _, err := a.admin.AddAppPassword("cli:test", alice, name, false, false); err != nil {
+		if _, _, _, err := a.admin.AddAppPassword("cli:test", alice, name, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -335,7 +327,7 @@ func TestWrongPasswordLimit(t *testing.T) {
 	if r := list(bob, pw); r.code != http.StatusOK {
 		t.Errorf("another address while alice is blocked: %d", r.code)
 	}
-	if !slicesContains(a.logs, `account api: blocked address="alice@example.test" for 15m0s after 5 wrong passwords`) {
+	if !slices.Contains(a.logs, `account api: blocked address="alice@example.test" for 15m0s after 5 wrong passwords`) {
 		t.Errorf("no block line in %q", a.logs)
 	}
 	a.advance(blockFor - time.Second)
@@ -372,6 +364,15 @@ func TestFailureTableIsBounded(t *testing.T) {
 	}
 	if _, ok := s.failures["0"]; ok {
 		t.Error("the oldest entry survived")
+	}
+
+	// A blocked entry outlives newer ones that are not blocked.
+	s.failures["5"].blocked = now.Add(blockFor)
+	for i := range maxTracked {
+		s.track(fmt.Sprint("new", i), now.Add(time.Minute))
+	}
+	if _, ok := s.failures["5"]; !ok {
+		t.Error("made-up addresses evicted a blocked entry")
 	}
 }
 

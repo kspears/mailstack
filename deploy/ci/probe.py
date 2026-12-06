@@ -3,7 +3,6 @@ untrusted client exactly as it would see the internet. Each subcommand exits non
 failure and prints one line on success."""
 
 import base64
-import hashlib
 import imaplib
 import json
 import os
@@ -203,14 +202,6 @@ def wait_learned(cls, want):
 
 # imaplib knows neither MOVE nor that UID MOVE is allowed in the selected state.
 imaplib.Commands.setdefault("MOVE", ("SELECTED",))
-
-
-def ssha256(*passwords):
-    """Print one dovecot {SSHA256} hash per password: base64(sha256(password + salt) + salt)."""
-    for pw in passwords:
-        salt = os.urandom(16)
-        digest = hashlib.sha256(pw.encode() + salt).digest()
-        print("{SSHA256}" + base64.b64encode(digest + salt).decode())
 
 
 def imap_session(user, password):
@@ -460,11 +451,11 @@ def log_matches(service, user, want="1"):
 API = "http://10.254.78.10:8081"
 
 
-# The proxy serves its own CA's certificate. not_api only reads what comes back, so it does
-# not verify it, as webprobe.py does not.
-PROXY_TLS = ssl.create_default_context()
-PROXY_TLS.check_hostname = False
-PROXY_TLS.verify_mode = ssl.CERT_NONE
+# For the requests not_api sends through the proxy, which serves its own CA's certificate.
+# They only read what comes back, so the certificate is not verified, as webprobe.py does not.
+UNVERIFIED_TLS = ssl.create_default_context()
+UNVERIFIED_TLS.check_hostname = False
+UNVERIFIED_TLS.verify_mode = ssl.CERT_NONE
 
 
 def api_post(url, body, auth="key"):
@@ -477,7 +468,7 @@ def api_post(url, body, auth="key"):
         headers["Authorization"] = "Bearer " + base64.b64encode(os.urandom(32)).decode()
     req = urllib.request.Request(url, data=body.encode(), headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=60, context=PROXY_TLS) as r:
+        with urllib.request.urlopen(req, timeout=60, context=UNVERIFIED_TLS) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
@@ -526,7 +517,6 @@ def main():
         "move": move,
         "learned": show_learned,
         "wait-learned": wait_learned,
-        "ssha256": ssha256,
         "login-ok": login_ok,
         "login-fails": login_fails,
         "smtp-ok": smtp_ok,

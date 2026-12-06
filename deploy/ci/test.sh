@@ -230,6 +230,12 @@ add_app_password() { # <name> [--send] [--delete]
 		*) echo "FAIL: mailctl app-password add $name printed: $out" >&2; exit 1 ;;
 	esac
 }
+# Deletes the slot files from the generation in use, as a generation written before app
+# passwords (or by an older mailctl) lacks them.
+drop_slot_files() {
+	docker compose run --rm -T --no-deps --entrypoint sh init -c '
+		rm -r "/state/generations/$(readlink /state/generations/current)/dovecot/app"'
+}
 dovecot_log() { docker compose logs --no-color --no-log-prefix dovecot; }
 postfix_log() { docker compose logs --no-color --no-log-prefix postfix; }
 # The account password behaves as today, and a wrong one fails with the same reply and the
@@ -249,21 +255,21 @@ printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$APP_
 account_unchanged 1 2
 
 step "app passwords: a generation from before app passwords, with no slot files, is no different"
-docker compose run --rm -T --no-deps --entrypoint sh init -c '
-	rm -r "/state/generations/$(readlink /state/generations/current)/dovecot/app"'
+drop_slot_files
 sleep 1
 account_unchanged 2 4
 
 step "app passwords: the account password and ten app passwords log in as one address"
 # Slot 1: no send, no delete. Slot 2: send and delete. Slot 3: no send, no delete, after a
-# can-delete slot. Slots 4 to 10: no delete; slot 4 can send. mailctl fills the lowest free
-# slot, so the order of creation decides the slot.
+# can-delete slot. Slot 4: send, no delete. Slot 5: delete, no send. Slots 6 to 10: no send,
+# no delete. mailctl fills the lowest free slot, so the order of creation decides the slot.
 declare -a APW
 APW[1]=$(add_app_password "Slot 1")
 APW[2]=$(add_app_password "Slot 2" --send --delete)
 APW[3]=$(add_app_password "Slot 3")
 APW[4]=$(add_app_password "Slot 4" --send)
-for n in $(seq 5 10); do APW[n]=$(add_app_password "Slot $n"); done
+APW[5]=$(add_app_password "Slot 5" --delete)
+for n in $(seq 6 10); do APW[n]=$(add_app_password "Slot $n"); done
 listed=$(mailctl app-password list "$APP_USER" | wc -l | tr -d ' ')
 [ "$listed" = 10 ] || { echo "FAIL: mailctl lists $listed app passwords, not 10"; exit 1; }
 out=$(mailctl app-password add "$APP_USER" --name Eleventh 2>&1 || true)
@@ -278,6 +284,7 @@ account_unchanged 3 6
 step "app passwords: only a password that can send gets past SMTP AUTH"
 probe smtp-refused "$APP_USER" "${APW[1]}"
 probe smtp-refused "$APP_USER" "${APW[3]}"
+probe smtp-refused "$APP_USER" "${APW[5]}"
 probe smtp-ok "$APP_USER" "${APW[4]}"
 probe submission-ok "$APP_USER" "${APW[2]}"
 probe forged-sender "$APP_USER" "${APW[2]}"
@@ -293,19 +300,21 @@ docker compose run --rm -T --no-deps --cap-add DAC_OVERRIDE --entrypoint sh init
 	printf "group-override=nodelete lrwstipekxa\n" >"$m/dovecot-acl" && chown 5000:5000 "$m/dovecot-acl"'
 probe nodelete "$APP_USER" "$PASSWORD" "${APW[1]}" "nd1-$(openssl rand -hex 3)" inbox special nested app-made
 probe nodelete "$APP_USER" "$PASSWORD" "${APW[3]}" "nd3-$(openssl rand -hex 3)" inbox
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[4]}" "nd4-$(openssl rand -hex 3)" inbox
 
 step "app passwords: a can-delete password keeps every right"
 probe candelete "$APP_USER" "$PASSWORD" "${APW[2]}" "cd2-$(openssl rand -hex 3)"
+probe candelete "$APP_USER" "$PASSWORD" "${APW[5]}" "cd5-$(openssl rand -hex 3)"
 
 step "app passwords: the only permission error dovecot logs is the known nested-create one"
 other=$(dovecot_log | grep -E 'Error: acl' | grep -v 'No local acl file path' || true)
 [ -z "$other" ] || { echo "FAIL: unexpected acl errors: $other"; exit 1; }
 echo "ok: $(dovecot_log | grep -c 'No local acl file path') known nested-create line(s), nothing else"
 
-step "app passwords: revoked at once, and a back-to-back replacement in the same slot wins"
-# dovecot rereads a passwd-file only when its mtime (in seconds) or size changes. X and Y
-# land in slot 5 as same-size lines; mailctl writes each generation in a later second than
-# the one in use, so Y replaces X even with no pause between the two commands.
+step "app passwords: revoked at once, and a replacement in the same slot wins"
+# X and Y land in slot 5 as same-size lines, so only the file's mtime tells dovecot they
+# differ. Each mailctl here is its own container start, so the commands never share a second
+# and this does not exercise GenerationGap; TestGenerationGap covers that.
 expect_ok mailctl app-password revoke "$APP_USER" "Slot 5"
 X=$(add_app_password X)
 sleep 1
@@ -316,6 +325,21 @@ Y=$(add_app_password Y)
 sleep 1
 probe login-ok "$APP_USER" "$Y"
 probe login-fails "$APP_USER" "$X"
+
+step "app passwords: an older mailctl's generation, without slot files, drops loaded app passwords"
+# What a rollback below 0.6.0 publishes. Changes are then refused until mailctl apply.
+drop_slot_files
+sleep 1
+probe login-fails "$APP_USER" "$Y"
+probe login-ok "$APP_USER" "$PASSWORD"
+out=$(mailctl app-password revoke "$APP_USER" Y 2>&1 || true)
+case "$out" in
+	*"the files in use do not match the account store"*) echo "ok: a change is refused until mailctl apply" ;;
+	*) echo "FAIL: a change over a generation without slot files was not refused: $out"; exit 1 ;;
+esac
+expect_ok mailctl apply
+sleep 1
+probe login-ok "$APP_USER" "$Y"
 expect_ok mailctl app-password revoke "$APP_USER" --all
 sleep 1
 probe login-fails "$APP_USER" "$Y"

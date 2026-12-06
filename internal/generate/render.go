@@ -46,7 +46,7 @@ var appFiles = func() []string {
 var fileNames = append([]string{FileUsers, FileDomains, FileMailboxes, FileAliases, FileSenderLogin}, appFiles...)
 
 // isSecretFile reports whether a file holds password hashes: 0400, owned by dovecot's auth user.
-func isSecretFile(name string) bool { return name == FileUsers || slices.Contains(appFiles, name) }
+func isSecretFile(name string) bool { return name == FileUsers || strings.HasPrefix(name, appDir+"/") }
 
 // Files maps a path relative to a generation directory to its content.
 type Files map[string]string
@@ -56,6 +56,7 @@ type Files map[string]string
 // supply them.
 func Render(snap store.Snapshot) Files {
 	var users, domains, mailboxes, aliases []string
+	active := map[string]bool{} // the mailboxes that may log in
 	for _, d := range snap.Domains {
 		domains = append(domains, d+" OK")
 	}
@@ -69,6 +70,7 @@ func Render(snap store.Snapshot) Files {
 		}
 		users = append(users, line)
 		mailboxes = append(mailboxes, m.Address+" OK")
+		active[m.Address] = m.State == store.Active
 	}
 	for _, a := range snap.Aliases {
 		aliases = append(aliases, a.Address+" "+strings.Join(a.Targets, ","))
@@ -78,9 +80,9 @@ func Render(snap store.Snapshot) Files {
 		FileDomains:     join(domains),
 		FileMailboxes:   join(mailboxes),
 		FileAliases:     join(aliases),
-		FileSenderLogin: join(senderLogin(snap)),
+		FileSenderLogin: join(senderLogin(snap, active)),
 	}
-	maps.Copy(files, renderAppPasswords(snap))
+	maps.Copy(files, renderAppPasswords(snap, active))
 	return files
 }
 
@@ -88,11 +90,7 @@ func Render(snap store.Snapshot) Files {
 // app passwords are listed. A password without "can delete" carries
 // userdb_acl_groups=nodelete on its imap line, which puts the session in the group
 // dovecot's acl entry strips of the delete, expunge and folder-delete rights.
-func renderAppPasswords(snap store.Snapshot) Files {
-	active := map[string]bool{}
-	for _, m := range snap.Mailboxes {
-		active[m.Address] = m.State == store.Active
-	}
+func renderAppPasswords(snap store.Snapshot, active map[string]bool) Files {
 	lines := map[string][]string{}
 	for _, p := range snap.AppPasswords {
 		if !active[p.Mailbox] {
@@ -115,13 +113,7 @@ func renderAppPasswords(snap store.Snapshot) Files {
 	return files
 }
 
-func senderLogin(snap store.Snapshot) []string {
-	active := map[string]bool{}
-	for _, m := range snap.Mailboxes {
-		if m.State == store.Active {
-			active[m.Address] = true
-		}
-	}
+func senderLogin(snap store.Snapshot, active map[string]bool) []string {
 	targets := map[string][]string{}
 	for _, a := range snap.Aliases {
 		targets[a.Address] = a.Targets

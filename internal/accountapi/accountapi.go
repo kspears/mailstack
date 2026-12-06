@@ -15,10 +15,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/kspears/mailstack/internal/auth"
 	"github.com/kspears/mailstack/internal/generate"
@@ -41,8 +41,8 @@ const (
 	maxAddressKey = 320
 )
 
-// ReadKey reads the shared key file: the base64 text of at least 32 random bytes,
-// surrounding whitespace ignored. It returns that text, which is what clients send.
+// ReadKey reads the shared key file: the base64 text of at least 32 random bytes on one
+// line, surrounding whitespace ignored. It returns that text, which is what clients send.
 func ReadKey(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("MAILCTL_API_KEY_FILE is not set; it is the file holding the account API's shared key (openssl rand -base64 32)")
@@ -52,6 +52,11 @@ func ReadKey(path string) (string, error) {
 		return "", fmt.Errorf("MAILCTL_API_KEY_FILE: %w", err)
 	}
 	key := strings.TrimSpace(string(b))
+	if strings.ContainsFunc(key, unicode.IsSpace) {
+		// The decoder skips line breaks, but a header cannot carry them, so a wrapped key
+		// would start fine and refuse every call.
+		return "", fmt.Errorf("MAILCTL_API_KEY_FILE %s must hold the key on one line, as openssl rand -base64 32 prints it", path)
+	}
 	raw, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(raw) < minKey {
 		return "", fmt.Errorf("MAILCTL_API_KEY_FILE %s must hold the base64 text of at least %d random bytes, as openssl rand -base64 32 prints", path, minKey)
@@ -74,6 +79,7 @@ type server struct {
 	logf    func(format string, args ...any)
 	timeout time.Duration
 	fake    string // checked against for an address that is not an active mailbox
+	routes  map[string]handler
 
 	// mu covers checking an address's block, verifying its password and recording the
 	// result, so parallel guesses cannot slip past the limit, and bcrypt runs one at a time.
@@ -102,11 +108,18 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &server{
+	s := &server{
 		admin: cfg.Admin, keyHash: sha256.Sum256([]byte(cfg.Key)), now: cfg.Now,
 		logf: auth.SingleLine(cfg.Logf), timeout: cfg.Admin.Config().Timeout, fake: fake,
 		failures: map[string]*failures{},
-	}, nil
+	}
+	s.routes = map[string]handler{
+		"/v1/app-passwords/list":   s.list,
+		"/v1/app-passwords/create": s.create,
+		"/v1/app-passwords/revoke": s.revoke,
+		"/v1/password/change":      s.change,
+	}
+	return s, nil
 }
 
 // request is every field any path takes; each path reads the ones it needs.
@@ -144,15 +157,6 @@ var (
 
 type handler func(o owner, req request) (any, error)
 
-func (s *server) routes() map[string]handler {
-	return map[string]handler{
-		"/v1/app-passwords/list":   s.list,
-		"/v1/app-passwords/create": s.create,
-		"/v1/app-passwords/revoke": s.revoke,
-		"/v1/password/change":      s.change,
-	}
-}
-
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	status := s.serve(w, r)
@@ -161,11 +165,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) serve(w http.ResponseWriter, r *http.Request) int {
 	// The key is checked before anything else, and before the body is read.
-	got := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(got[:], s.keyHash[:]) != 1 {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	got := sha256.Sum256([]byte(token))
+	if !ok || subtle.ConstantTimeCompare(got[:], s.keyHash[:]) != 1 {
 		return reply(w, nil, errUnauthorized)
 	}
-	h, ok := s.routes()[r.URL.Path]
+	h, ok := s.routes[r.URL.Path]
 	if !ok {
 		return reply(w, nil, errNotFound)
 	}
@@ -223,9 +228,10 @@ func (s *server) verify(address, password string) (owner, error) {
 	if err != nil {
 		return owner{}, err
 	}
-	hash, usable := s.fake, false
-	if i := slices.IndexFunc(snap.Mailboxes, func(m store.Mailbox) bool { return m.Address == addr }); addrErr == nil && i >= 0 && snap.Mailboxes[i].State == store.Active {
-		hash, usable = snap.Mailboxes[i].Hash, true
+	hash := s.fake
+	m, usable := generate.ActiveMailbox(snap, addr)
+	if usable {
+		hash = m.Hash
 	}
 	if store.CheckPassword(hash, password) && usable {
 		delete(s.failures, key)
@@ -241,15 +247,18 @@ func (s *server) verify(address, password string) (owner, error) {
 }
 
 // track returns the failure record for key, dropping failures older than the window, and
-// makes room for a new record by forgetting the one touched longest ago.
+// makes room for a new record by forgetting the one touched longest ago, a blocked one
+// only when every record is blocked, so made-up addresses cannot lift a block early.
 func (s *server) track(key string, now time.Time) *failures {
 	f, ok := s.failures[key]
 	if !ok {
 		if len(s.failures) >= maxTracked {
 			var oldest string
+			var o *failures
 			for k, v := range s.failures {
-				if oldest == "" || v.touched.Before(s.failures[oldest].touched) {
-					oldest = k
+				if o == nil || now.Before(o.blocked) && !now.Before(v.blocked) ||
+					now.Before(o.blocked) == now.Before(v.blocked) && v.touched.Before(o.touched) {
+					oldest, o = k, v
 				}
 			}
 			delete(s.failures, oldest)
@@ -290,6 +299,12 @@ func (s *server) mapError(err error) error {
 		return apiError{http.StatusConflict, "limit_reached"}
 	case errors.Is(err, generate.ErrNoAppPassword):
 		return errNotFound
+	case errors.Is(err, validate.ErrPasswordTooShort):
+		return apiError{http.StatusBadRequest, "password_too_short"}
+	case errors.Is(err, validate.ErrPasswordTooLong):
+		return apiError{http.StatusBadRequest, "password_too_long"}
+	case errors.Is(err, validate.ErrAppPasswordForm):
+		return apiError{http.StatusBadRequest, "password_not_allowed"}
 	}
 	s.logf("account api: internal error: %v", err)
 	return errInternal
@@ -328,25 +343,14 @@ func (s *server) list(o owner, _ request) (any, error) {
 }
 
 func (s *server) create(o owner, req request) (any, error) {
-	_, secret, err := s.changer(o).AddAppPassword(actor(o), o.address, req.Name, req.CanSend, req.CanDelete)
+	_, p, secret, err := s.changer(o).AddAppPassword(actor(o), o.address, req.Name, req.CanSend, req.CanDelete)
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.admin.AppPasswords(o.address)
-	if err != nil {
-		return nil, err
-	}
-	// The name is unique in the mailbox, so it finds the one just made.
-	name, _ := validate.AppPasswordName(req.Name)
-	for _, p := range list {
-		if store.NameKey(p.Name) == store.NameKey(name) {
-			return struct {
-				item
-				Secret string `json:"secret"`
-			}{itemOf(p), secret}, nil
-		}
-	}
-	return nil, errors.New("the new app password is not in the store")
+	return struct {
+		item
+		Secret string `json:"secret"`
+	}{itemOf(p), secret}, nil
 }
 
 func (s *server) revoke(o owner, req request) (any, error) {
@@ -357,16 +361,7 @@ func (s *server) revoke(o owner, req request) (any, error) {
 }
 
 func (s *server) change(o owner, req request) (any, error) {
-	pw := req.NewPassword
-	switch {
-	case len(pw) < validate.MinPasswordLen:
-		return nil, apiError{http.StatusBadRequest, "password_too_short"}
-	case len(pw) > validate.MaxPasswordLen:
-		return nil, apiError{http.StatusBadRequest, "password_too_long"}
-	case validate.IsAppPasswordForm(pw):
-		return nil, apiError{http.StatusBadRequest, "password_not_allowed"}
-	}
-	n, err := s.changer(o).ChangeOwnPassword(actor(o), o.address, pw, req.RevokeAppPasswords)
+	n, err := s.changer(o).ChangeOwnPassword(actor(o), o.address, req.NewPassword, req.RevokeAppPasswords)
 	if err != nil {
 		return nil, err
 	}

@@ -90,7 +90,8 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join,
 		// soft lets a comma-joined target list wrap between addresses instead of inside one.
-		"soft": func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") }}).ParseFS(templateFS, "templates/*.html")
+		"soft":       func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
+		"capitalize": func(s string) string { return strings.ToUpper(s[:1]) + s[1:] }}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -340,12 +341,6 @@ func (s *server) mailbox(w http.ResponseWriter, r *http.Request) (store.Mailbox,
 	return find(s, w, r, func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
 }
 
-// appPasswordRow is one app password as the mailbox page lists it.
-type appPasswordRow struct {
-	store.AppPassword
-	Access string
-}
-
 func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.mailbox(w, r)
 	if !ok {
@@ -356,16 +351,11 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "app passwords", err)
 		return
 	}
-	rows := make([]appPasswordRow, len(list))
-	for i, p := range list {
-		access := p.Access()
-		rows[i] = appPasswordRow{p, strings.ToUpper(access[:1]) + access[1:]}
-	}
 	s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
 		store.Mailbox
 		States       []store.State
-		AppPasswords []appPasswordRow
-	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, rows})
+		AppPasswords []store.AppPassword
+	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {

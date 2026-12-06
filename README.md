@@ -208,8 +208,8 @@ connections, queued mail kept) is what ends a submission session sending as it.
 | `MAILCTL_TRUSTED_PROXY` | required | the proxy's IP address. Only a connection from exactly this address may say who the visitor is. One address, never a network. `serve` refuses to start without it, except under `MAILCTL_DEV=1`: every failed sign-in would otherwise be logged, and banned, under the proxy's own address |
 | `MAILCTL_CLIENT_ADDR_HEADER` | `X-Forwarded-For` | the header the proxy puts the visitor's address in; the last entry is used |
 | `MAILCTL_DEV` | unset | `1` serves over plain HTTP for local work: cookies lose `Secure` and the `__Host-` prefix. Refused unless `MAILCTL_LISTEN` is loopback (`127.0.0.1:`, `localhost:`, `[::1]:`) |
-| `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. Unset: the API is off |
-| `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
+| `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. It must name one address: `serve` refuses a wildcard such as `:8081`. Unset: the API is off |
+| `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes on one line (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
 
 The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
 Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the

@@ -43,7 +43,7 @@ func TestAppPasswordOperations(t *testing.T) {
 	var secrets []string
 	add := func(name string, send, del bool) (string, error) {
 		t.Helper()
-		summary, secret, err := a.AddAppPassword("cli:alex", alice, name, send, del)
+		summary, _, secret, err := a.AddAppPassword("cli:alex", alice, name, send, del)
 		if err == nil {
 			if !form.MatchString(secret) {
 				t.Fatalf("secret %q has the wrong form", secret)
@@ -82,7 +82,7 @@ func TestAppPasswordOperations(t *testing.T) {
 	wantErr(err, ErrNameTaken, `alice@example.test already has an app password named "claude mcp"`)
 	_, err = add("-flag", false, false)
 	wantErr(err, ErrInvalidName, `the name must be 1 to 64 characters, with no control characters and no leading "-"`)
-	if _, _, err := a.AddAppPassword("cli:alex", "nobody@example.test", "X", false, false); err == nil || err.Error() != "no mailbox nobody@example.test" {
+	if _, _, _, err := a.AddAppPassword("cli:alex", "nobody@example.test", "X", false, false); err == nil || err.Error() != "no mailbox nobody@example.test" {
 		t.Errorf("unknown mailbox: %v", err)
 	}
 
@@ -205,7 +205,7 @@ func TestCurrentWithoutAppFiles(t *testing.T) {
 	if check, err := a.CheckFiles(); err != nil || check.State != FilesMatch {
 		t.Fatalf("check without slot files: %+v, %v", check, err)
 	}
-	if _, _, err := a.AddAppPassword("cli:alex", "alice@example.test", "Phone", false, false); err != nil {
+	if _, _, _, err := a.AddAppPassword("cli:alex", "alice@example.test", "Phone", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if current(t, a, AppFile("imap", 1)) == "" {
@@ -216,9 +216,47 @@ func TestCurrentWithoutAppFiles(t *testing.T) {
 	}
 }
 
+// Every combination of the two options renders as it should, for several mailboxes
+// sharing a slot, and a mailbox that is not active publishes nothing.
+func TestRenderAppPasswordCombinations(t *testing.T) {
+	snap := store.Snapshot{Mailboxes: []store.Mailbox{
+		{Address: "a@example.test", State: store.Active},
+		{Address: "b@example.test", State: store.Active},
+		{Address: "c@example.test", State: store.ReceiveOnly},
+		{Address: "d@example.test", State: store.Disabled},
+	}}
+	for _, p := range []struct {
+		mailbox      string
+		slot         int
+		send, delete bool
+	}{
+		{"a@example.test", 1, false, false},
+		{"b@example.test", 1, true, false},
+		{"c@example.test", 1, true, true},
+		{"d@example.test", 1, true, true},
+		{"a@example.test", 2, false, true},
+		{"b@example.test", 2, true, true},
+	} {
+		snap.AppPasswords = append(snap.AppPasswords, store.AppPassword{
+			Mailbox: p.mailbox, Slot: p.slot, Hash: "{SSHA256}" + p.mailbox[:1], CanSend: p.send, CanDelete: p.delete,
+		})
+	}
+	want := map[string]string{
+		AppFile("imap", 1): "a@example.test:{SSHA256}a::::::userdb_acl_groups=nodelete\nb@example.test:{SSHA256}b::::::userdb_acl_groups=nodelete\n",
+		AppFile("smtp", 1): "b@example.test:{SSHA256}b::::::\n",
+		AppFile("imap", 2): "a@example.test:{SSHA256}a::::::\nb@example.test:{SSHA256}b::::::\n",
+		AppFile("smtp", 2): "b@example.test:{SSHA256}b::::::\n",
+	}
+	files := Render(snap)
+	for _, name := range appFiles {
+		if files[name] != want[name] {
+			t.Errorf("%s = %q, want %q", name, files[name], want[name])
+		}
+	}
+}
+
 // dovecot rereads a passwd-file only when its mtime second or size changes, so each
-// generation that changes its files lands in a later second than the one in use.
-// Changes that leave them alone do not wait.
+// generation lands in a later second than the one in use. The wait is bounded.
 func TestGenerationGap(t *testing.T) {
 	a := newAdmin(t, false)
 	a.cfg.GenerationGap = time.Second
@@ -237,12 +275,19 @@ func TestGenerationGap(t *testing.T) {
 	if second := mtime(); second.Unix() == first.Unix() {
 		t.Errorf("two password generations in second %d", first.Unix())
 	}
-	start := time.Now()
-	if _, err := a.AddAlias("cli:alex", "info@example.test", []string{"alice@example.test"}); err != nil {
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(a.gens, "current", AppFile("imap", 1)), future, future); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Errorf("an alias change waited %s", d)
+	start := time.Now()
+	if _, _, _, err := a.WithDeadline(time.Now().Add(100*time.Millisecond)).AddAppPassword("owner:alice", "alice@example.test", "Phone", false, false); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("a gap past the deadline: %v, want ErrUnavailable", err)
+	}
+	if _, _, _, err := a.AddAppPassword("cli:alex", "alice@example.test", "Phone", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("a current generation dated an hour ahead held the change for %s", d)
 	}
 }
 
@@ -253,14 +298,14 @@ func TestPinned(t *testing.T) {
 	withMailboxes(t, a, alice)
 	hash := func() string { return capture(t, a).snap.Mailboxes[0].Hash }
 	h := hash()
-	if _, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Phone", false, false); err != nil {
+	if _, _, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Phone", false, false); err != nil {
 		t.Fatalf("pinned to the current hash: %v", err)
 	}
 	if _, err := a.SetPassword("cli:alex", alice, "another password here"); err != nil {
 		t.Fatal(err)
 	}
 	before := capture(t, a)
-	_, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Laptop", false, false)
+	_, _, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Laptop", false, false)
 	if !errors.Is(err, ErrWrongPassword) {
 		t.Errorf("pinned to the old hash: %v, want ErrWrongPassword", err)
 	}
@@ -319,7 +364,7 @@ func TestChangeOwnPassword(t *testing.T) {
 	const alice = "alice@example.test"
 	withMailboxes(t, a, alice)
 	for _, name := range []string{"Phone", "Laptop"} {
-		if _, _, err := a.AddAppPassword("cli:alex", alice, name, false, false); err != nil {
+		if _, _, _, err := a.AddAppPassword("cli:alex", alice, name, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}

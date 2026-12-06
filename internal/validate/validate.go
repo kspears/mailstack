@@ -16,18 +16,24 @@ import (
 
 const (
 	MinPasswordLen = 12
-	MaxPasswordLen = 72 // bcrypt ignores or rejects anything longer
+	maxPasswordLen = 72 // bcrypt ignores or rejects anything longer
 )
 
 const localChars = "abcdefghijklmnopqrstuvwxyz0123456789._+=-"
 
+// Password's refusals.
+var (
+	ErrPasswordTooShort = fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+	ErrPasswordTooLong  = fmt.Errorf("password must be at most %d bytes", maxPasswordLen)
+)
+
 // Password checks length only; there are no composition rules.
 func Password(pw string) error {
 	if len(pw) < MinPasswordLen {
-		return fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+		return ErrPasswordTooShort
 	}
-	if len(pw) > MaxPasswordLen {
-		return fmt.Errorf("password must be at most %d bytes", MaxPasswordLen)
+	if len(pw) > maxPasswordLen {
+		return ErrPasswordTooLong
 	}
 	return nil
 }
@@ -40,16 +46,13 @@ var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
 // keeps app passwords out of it, so an account password must never have it.
 var ErrAppPasswordForm = errors.New("password must not have the form of an app password")
 
-// IsAppPasswordForm reports whether pw has the form of an app password.
-func IsAppPasswordForm(pw string) bool { return appPasswordForm.MatchString(pw) }
-
 // MailboxPassword checks a mailbox's account password: Password's rules, and not the form
 // of an app password. Admin sign-in passwords use Password alone.
 func MailboxPassword(pw string) error {
 	if err := Password(pw); err != nil {
 		return err
 	}
-	if IsAppPasswordForm(pw) {
+	if appPasswordForm.MatchString(pw) {
 		return ErrAppPasswordForm
 	}
 	return nil

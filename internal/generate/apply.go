@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -127,8 +126,7 @@ func (a *Admin) checkPin(snap store.Snapshot) error {
 	if a.pin == nil {
 		return nil
 	}
-	i := slices.IndexFunc(snap.Mailboxes, func(m store.Mailbox) bool { return m.Address == a.pin.address })
-	if i < 0 || snap.Mailboxes[i].State != store.Active || snap.Mailboxes[i].Hash != a.pin.hash {
+	if m, ok := ActiveMailbox(snap, a.pin.address); !ok || m.Hash != a.pin.hash {
 		return kindError{ErrWrongPassword, fmt.Sprintf("the password of %s changed before the change ran", a.pin.address)}
 	}
 	return nil
@@ -203,13 +201,12 @@ func (a *Admin) IndexPath(address string) string {
 
 type change struct{ action, subject, summary string }
 
-// changes is a change with further change-log entries written in the same
-// transaction, such as one per app password a "revoke all" removes. none means
-// nothing changed: no generation is written and nothing is logged.
+// changes is a summary and the change-log entries written in the same transaction,
+// such as one per app password a "revoke all" removes. No entries means nothing
+// changed: no generation is written.
 type changes struct {
-	change
-	more []logLine
-	none bool
+	summary string
+	log     []logLine
 }
 
 type logLine struct{ action, subject string }
@@ -220,7 +217,7 @@ type logLine struct{ action, subject string }
 func (a *Admin) change(actor string, fn func(tx *store.Tx, snap store.Snapshot) (change, error)) (string, error) {
 	return a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
 		c, err := fn(tx, snap)
-		return changes{change: c}, err
+		return changes{c.summary, []logLine{{c.action, c.subject}}}, err
 	})
 }
 
@@ -239,6 +236,9 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 		return "", err
 	}
 	defer unlock()
+	if err := a.waitPastCurrent(); err != nil {
+		return "", err
+	}
 	tx, err := a.st.Begin()
 	if err != nil {
 		return "", err
@@ -258,7 +258,7 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err != nil {
 		return "", err
 	}
-	if c.none {
+	if len(c.log) == 0 {
 		return c.summary, nil
 	}
 	after, err := tx.Snapshot()
@@ -268,7 +268,7 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err := validate.Consistency(after); err != nil {
 		return "", err
 	}
-	for _, l := range append([]logLine{{c.action, c.subject}}, c.more...) {
+	for _, l := range c.log {
 		if err := tx.Log(a.cfg.Now(), actor, l.action, l.subject); err != nil {
 			return "", err
 		}
@@ -308,7 +308,7 @@ func (a *Admin) Apply(actor string, publishEmpty bool) (string, error) {
 		return errors.New("the account store is empty but the files in use are not; refusing to remove every account. Restore store.db from backup, or pass --publish-empty if this is intended")
 	}
 	return a.run(actor, guard, func(*store.Tx, store.Snapshot) (changes, error) {
-		return changes{change: change{"apply", "-", "applied current account set"}}, nil
+		return changes{"applied current account set", []logLine{{"apply", "-"}}}, nil
 	})
 }
 
@@ -501,7 +501,6 @@ func readWatcherStatus(path string) string {
 // deploy writes and checks a generation, then waits for the watcher to accept it.
 // On any failure the generation and pending link are gone and current is untouched.
 func (a *Admin) deploy(files Files) (string, error) {
-	a.waitPastCurrent(files)
 	id := files.ID(a.cfg.Now())
 	tmp := filepath.Join(a.gens, ".tmp-"+id)
 	if err := writeGeneration(tmp, files, a.cfg.DovecotUID); err != nil {
@@ -536,33 +535,41 @@ func (a *Admin) deploy(files Files) (string, error) {
 	return id, nil
 }
 
-// waitPastCurrent sleeps, when files changes anything dovecot reads, until
-// GenerationGap past the start of the second in which the generation in use was
-// written. Every generation that changes dovecot's files then lands in a later second
-// than the one before, so dovecot never mistakes it for a file it has already loaded.
-// It runs under the lock, so no other generation can be written meanwhile.
-func (a *Admin) waitPastCurrent(files Files) {
-	if a.cfg.GenerationGap <= 0 {
-		return
+// waitPastCurrent sleeps until GenerationGap past the start of the second in which the
+// newest of the generation in use's secret files was written. The next generation then
+// lands in a later second, so dovecot, which rereads a passwd-file only when its mtime
+// second or size changes, never mistakes it for a file it has already loaded. It runs
+// under the lock and before the store transaction, so only the next change waits. The
+// sleep never exceeds GenerationGap, so a current generation dated in the future (a
+// restore, a clock step) cannot hold the lock for longer.
+func (a *Admin) waitPastCurrent() error {
+	gap := a.cfg.GenerationGap
+	if gap <= 0 {
+		return nil
 	}
-	have, exists, err := a.currentFiles()
-	if !exists || err != nil {
-		return
+	var latest time.Time
+	for _, n := range fileNames {
+		if !isSecretFile(n) {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(a.gens, "current", n)); err == nil && fi.ModTime().After(latest) {
+			latest = fi.ModTime()
+		}
 	}
-	if !slices.ContainsFunc(fileNames, func(n string) bool { return isSecretFile(n) && have[n] != files[n] }) {
-		return
+	d := min(time.Until(latest.Truncate(time.Second).Add(gap)), gap)
+	if d <= 0 {
+		return nil
 	}
-	fi, err := os.Stat(filepath.Join(a.gens, "current", FileUsers))
-	if err != nil {
-		return
+	if !a.deadline.IsZero() && time.Now().Add(d).After(a.deadline) {
+		return kindError{ErrUnavailable, "timed out waiting for the previous change to age past dovecot's file check"}
 	}
-	if d := time.Until(fi.ModTime().Truncate(time.Second).Add(a.cfg.GenerationGap)); d > 0 {
-		time.Sleep(d)
-	}
+	time.Sleep(d)
+	return nil
 }
 
 func (a *Admin) wait(id string) error {
-	deadline := time.Now().Add(a.cfg.Timeout)
+	start := time.Now()
+	deadline := start.Add(a.cfg.Timeout)
 	if !a.deadline.IsZero() && a.deadline.Before(deadline) {
 		deadline = a.deadline
 	}
@@ -574,7 +581,7 @@ func (a *Admin) wait(id string) error {
 			return kindError{ErrUnavailable, fmt.Sprintf("postfix rejected generation %s: %s", id, v.Message)}
 		}
 		if time.Now().After(deadline) {
-			return kindError{ErrUnavailable, fmt.Sprintf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", a.cfg.Timeout, id)}
+			return kindError{ErrUnavailable, fmt.Sprintf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", deadline.Sub(start).Round(100*time.Millisecond), id)}
 		}
 		time.Sleep(a.cfg.Poll)
 	}

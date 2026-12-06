@@ -274,7 +274,7 @@ func (e *env) appPassword(a *generate.Admin, args []string) error {
 		}
 		return nil
 	case args[0] == "add" && len(pos) == 1:
-		summary, secret, err := a.AddAppPassword(actor, pos[0], name, canSend, canDelete)
+		summary, _, secret, err := a.AddAppPassword(actor, pos[0], name, canSend, canDelete)
 		if err != nil {
 			return err
 		}

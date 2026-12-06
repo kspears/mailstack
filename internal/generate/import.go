@@ -47,7 +47,7 @@ func (a *Admin) Import(actor string, snap store.Snapshot, overwrite bool) (repla
 			return changes{}, err
 		}
 		counts := fmt.Sprintf("%d domains, %d mailboxes, %d aliases", len(snap.Domains), len(snap.Mailboxes), len(snap.Aliases))
-		return changes{change: change{"import", fmt.Sprintf("%s, %d send-as grants", counts, len(snap.Grants)), "imported " + counts}}, nil
+		return changes{"imported " + counts, []logLine{{"import", fmt.Sprintf("%s, %d send-as grants", counts, len(snap.Grants))}}}, nil
 	})
 	return replaced, err
 }

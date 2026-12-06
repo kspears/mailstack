@@ -285,8 +285,8 @@ account API. Both settings are new:
 
 | Variable | Meaning |
 |---|---|
-| `MAILCTL_API_LISTEN` | Listen address of the account API, for example `:8081`. Unset: the API is off and `MAILCTL_API_KEY_FILE` is ignored. |
-| `MAILCTL_API_KEY_FILE` | Path of a file holding the shared key: the base64 text of at least 32 random bytes (`openssl rand -base64 32`). Surrounding whitespace is ignored. When `MAILCTL_API_LISTEN` is set, `serve` refuses to start if this is unset, or the file is missing, is not base64, or decodes to fewer than 32 bytes. |
+| `MAILCTL_API_LISTEN` | Listen address of the account API, for example `10.0.5.10:8081`. It must name one address; `serve` refuses a wildcard such as `:8081`, which would answer on every network the container is on. Unset: the API is off and `MAILCTL_API_KEY_FILE` is ignored. |
+| `MAILCTL_API_KEY_FILE` | Path of a file holding the shared key: the base64 text of at least 32 random bytes on one line (`openssl rand -base64 32`). Surrounding whitespace is ignored. When `MAILCTL_API_LISTEN` is set, `serve` refuses to start if this is unset, or the file is missing, is not base64, holds a line break inside the key, or decodes to fewer than 32 bytes. |
 
 Rules for every call:
 

@@ -626,7 +626,7 @@ func TestAppPasswordSection(t *testing.T) {
 		name      string
 		send, del bool
 	}{{"Claude MCP", false, false}, {"Phone <b>", true, true}} {
-		_, secret, err := u.admin.AddAppPassword("cli:alex", alice, p.name, p.send, p.del)
+		_, _, secret, err := u.admin.AddAppPassword("cli:alex", alice, p.name, p.send, p.del)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -663,7 +663,7 @@ func TestAppPasswordSection(t *testing.T) {
 	r = u.post("/mailboxes/app-passwords/revoke", url.Values{"address": {alice}, "id": {list[0].ID}})
 	wantFlash(t, r, "error: alice@example.test has no such app password")
 
-	if _, _, err := u.admin.AddAppPassword("cli:alex", alice, "Laptop", false, false); err != nil {
+	if _, _, _, err := u.admin.AddAppPassword("cli:alex", alice, "Laptop", false, false); err != nil {
 		t.Fatal(err)
 	}
 	r = u.post("/mailboxes/app-passwords/revoke-all", url.Values{"address": {alice}})
