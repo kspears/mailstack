@@ -434,9 +434,8 @@ def log_matches(service, user, want="1"):
     user, in the form the iac fail2ban filter matches."""
     patterns = {
         "dovecot": r"imap-login: (?:Info|Warning): (?:Login aborted|Disconnected|Aborted login)[^(]*"
-        r"\(auth failed, \d+ attempts? in \d+ secs\) \(auth_failed\): user=<"
-        + re.escape(user)
-        + r">, method=\S+, rip=[\d.]+, lip=\S+, (?:\S+, )*session=<[^>]*>$",
+        r"\(auth failed, \d+ attempts? in \d+ secs\) \(auth_failed\): rip=[\d.]+, lip=\S+, "
+        r"session=<[^>]*>, (?:\S+, )*user=<" + re.escape(user) + r">$",
         "postfix": r"postfix/\S+/smtpd\[\d+\]: warning: [^\s\[\]]+\[[\d.]+\]: SASL \S+ "
         r"authentication failed: .*sasl_username=" + re.escape(user) + r"$",
     }
