@@ -1,6 +1,6 @@
 # App passwords and self-service password change
 
-Status: Draft
+Status: Reviewed
 Date: 2026-12-06
 Summary: Mailbox owners create, list and revoke per-app passwords for IMAP and SMTP, which cannot send or delete mail unless ticked, and change their own account password, from Postbox Settings, through a new internal API in mailctl.
 
