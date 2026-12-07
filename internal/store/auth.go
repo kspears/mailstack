@@ -54,8 +54,6 @@ CREATE INDEX sessions_admin ON sessions(admin);
 CREATE INDEX tickets_session ON tickets(session);
 CREATE INDEX code_failures_admin ON code_failures(admin, at);`
 
-func init() { migrations = append(migrations, authSchema) }
-
 const (
 	AdminSession  = "admin"
 	RspamdSession = "rspamd"

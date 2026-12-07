@@ -39,15 +39,15 @@ func (a *Admin) Import(actor string, snap store.Snapshot, overwrite bool) (repla
 			replaced = ""
 		}
 	}()
-	_, err = a.run(actor, guard, func(tx *store.Tx, _ store.Snapshot) (change, error) {
+	_, err = a.run(actor, guard, func(tx *store.Tx, _ store.Snapshot) (changes, error) {
 		if err := tx.Clear(); err != nil {
-			return change{}, err
+			return changes{}, err
 		}
 		if err := load(tx, snap); err != nil {
-			return change{}, err
+			return changes{}, err
 		}
 		counts := fmt.Sprintf("%d domains, %d mailboxes, %d aliases", len(snap.Domains), len(snap.Mailboxes), len(snap.Aliases))
-		return change{"import", fmt.Sprintf("%s, %d send-as grants", counts, len(snap.Grants)), "imported " + counts}, nil
+		return changes{"imported " + counts, []logLine{{"import", fmt.Sprintf("%s, %d send-as grants", counts, len(snap.Grants))}}}, nil
 	})
 	return replaced, err
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,30 @@ const (
 	FileSenderLogin = "postfix/sender_login"
 )
 
-var fileNames = []string{FileUsers, FileDomains, FileMailboxes, FileAliases, FileSenderLogin}
+// The app password files: one pair per slot. dovecot has a passdb per slot reading
+// dovecot/app/<protocol>.<slot>; postfix asks dovecot with protocol "smtp", so an app
+// password that may not send is in the imap file only.
+const appDir = "dovecot/app"
+
+// AppFile is the file of one slot for one protocol, "imap" or "smtp".
+func AppFile(protocol string, slot int) string {
+	return appDir + "/" + protocol + "." + strconv.Itoa(slot)
+}
+
+// appFiles are optional in the generation in use: one written before app passwords
+// existed lacks them, and that means "no app passwords".
+var appFiles = func() []string {
+	var names []string
+	for slot := 1; slot <= store.MaxAppPasswords; slot++ {
+		names = append(names, AppFile("imap", slot), AppFile("smtp", slot))
+	}
+	return names
+}()
+
+var fileNames = append([]string{FileUsers, FileDomains, FileMailboxes, FileAliases, FileSenderLogin}, appFiles...)
+
+// isSecretFile reports whether a file holds password hashes: 0400, owned by dovecot's auth user.
+func isSecretFile(name string) bool { return name == FileUsers || strings.HasPrefix(name, appDir+"/") }
 
 // Files maps a path relative to a generation directory to its content.
 type Files map[string]string
@@ -32,6 +56,7 @@ type Files map[string]string
 // supply them.
 func Render(snap store.Snapshot) Files {
 	var users, domains, mailboxes, aliases []string
+	active := map[string]bool{} // the mailboxes that may log in
 	for _, d := range snap.Domains {
 		domains = append(domains, d+" OK")
 	}
@@ -45,26 +70,50 @@ func Render(snap store.Snapshot) Files {
 		}
 		users = append(users, line)
 		mailboxes = append(mailboxes, m.Address+" OK")
+		active[m.Address] = m.State == store.Active
 	}
 	for _, a := range snap.Aliases {
 		aliases = append(aliases, a.Address+" "+strings.Join(a.Targets, ","))
 	}
-	return Files{
+	files := Files{
 		FileUsers:       join(users),
 		FileDomains:     join(domains),
 		FileMailboxes:   join(mailboxes),
 		FileAliases:     join(aliases),
-		FileSenderLogin: join(senderLogin(snap)),
+		FileSenderLogin: join(senderLogin(snap, active)),
 	}
+	maps.Copy(files, renderAppPasswords(snap, active))
+	return files
 }
 
-func senderLogin(snap store.Snapshot) []string {
-	active := map[string]bool{}
-	for _, m := range snap.Mailboxes {
-		if m.State == store.Active {
-			active[m.Address] = true
+// renderAppPasswords writes every slot file, empty when unused. Only active mailboxes'
+// app passwords are listed. A password without "can delete" carries
+// userdb_acl_groups=nodelete on its imap line, which puts the session in the group
+// dovecot's acl entry strips of the delete, expunge and folder-delete rights.
+func renderAppPasswords(snap store.Snapshot, active map[string]bool) Files {
+	lines := map[string][]string{}
+	for _, p := range snap.AppPasswords {
+		if !active[p.Mailbox] {
+			continue
+		}
+		line := p.Mailbox + ":" + p.Hash + "::::::"
+		imap := line
+		if !p.CanDelete {
+			imap += "userdb_acl_groups=nodelete"
+		}
+		lines[AppFile("imap", p.Slot)] = append(lines[AppFile("imap", p.Slot)], imap)
+		if p.CanSend {
+			lines[AppFile("smtp", p.Slot)] = append(lines[AppFile("smtp", p.Slot)], line)
 		}
 	}
+	files := Files{}
+	for _, name := range appFiles {
+		files[name] = join(lines[name])
+	}
+	return files
+}
+
+func senderLogin(snap store.Snapshot, active map[string]bool) []string {
 	targets := map[string][]string{}
 	for _, a := range snap.Aliases {
 		targets[a.Address] = a.Targets

@@ -43,8 +43,9 @@ docker compose --profile tools pull --ignore-buildable --quiet &
 docker compose --profile tools build --quiet
 wait
 
-step "generate throwaway TLS, mail-encryption and rspamd controller keys"
-mkdir -p "$KEYS/tls" "$KEYS/mail_crypt" "$KEYS/rspamd"
+step "generate throwaway TLS, mail-encryption, rspamd controller and account API keys"
+mkdir -p "$KEYS/tls" "$KEYS/mail_crypt" "$KEYS/rspamd" "$KEYS/account-api"
+openssl rand -base64 32 >"$KEYS/account-api/key"
 # The controller password is shared by rspamd (config include), dovecot (`mailctl learn`) and the
 # probe (which reads /stat). It lives only in this throwaway directory.
 CONTROLLER_PASSWORD=$(openssl rand -hex 16)
@@ -128,13 +129,16 @@ docker compose exec -T dovecot sh -c '
 
 step "only dovecot's auth process can read the password hashes; search and reindexing still work"
 users=/data/mailstack/generations/current/dovecot/users
+app1=/data/mailstack/generations/current/dovecot/app/imap.1
 # Every generation, including the bootstrap one: 0400, owned by 999 (dovecot in its image).
+# The same for the app-password slot files beside them.
 docker compose exec -T postfix sh -c '
 	all=$(find /data/mailstack/generations -path "*/dovecot/users" | wc -l)
-	bad=$(find /data/mailstack/generations -path "*/dovecot/users" ! \( -perm 0400 -user 999 -group 0 \))
-	[ "$all" -gt 0 ] || { echo "FAIL: no dovecot/users files found"; exit 1; }
-	[ -z "$bad" ] || { echo "FAIL: users files with the wrong owner or mode: $bad"; exit 1; }
-	echo "dovecot/users: 0400 999:root in all $all generations"'
+	apps=$(find /data/mailstack/generations -path "*/dovecot/app/*" -type f | wc -l)
+	bad=$(find /data/mailstack/generations \( -path "*/dovecot/users" -o -path "*/dovecot/app/*" -type f \) ! \( -perm 0400 -user 999 -group 0 \))
+	[ "$all" -gt 0 ] && [ "$apps" -gt 0 ] || { echo "FAIL: no dovecot/users or app slot files found"; exit 1; }
+	[ -z "$bad" ] || { echo "FAIL: password files with the wrong owner or mode: $bad"; exit 1; }
+	echo "dovecot/users and dovecot/app/*: 0400 999:root in all $all generations ($apps slot files)"'
 # Each denial must be for permission, not because the user or file is missing: the same
 # process reads a world-readable file beside it first.
 denied() { # <label> <service> <command...>
@@ -142,13 +146,15 @@ denied() { # <label> <service> <command...>
 	shift 2
 	docker compose exec -T "$svc" "$@" cat /data/mailstack/generations/current/postfix/domains >/dev/null ||
 		{ echo "FAIL: $label cannot read even postfix/domains"; exit 1; }
-	if out=$(docker compose exec -T "$svc" "$@" cat "$users" 2>&1 >/dev/null); then
-		echo "FAIL: $label can read the password hashes"; exit 1
-	fi
-	case "$out" in
-		*"Permission denied"*) echo "$label: cannot read dovecot/users" ;;
-		*) echo "FAIL: $label failed to read dovecot/users for another reason: $out"; exit 1 ;;
-	esac
+	for f in "$users" "$app1"; do
+		if out=$(docker compose exec -T "$svc" "$@" cat "$f" 2>&1 >/dev/null); then
+			echo "FAIL: $label can read the password hashes in $f"; exit 1
+		fi
+		case "$out" in
+			*"Permission denied"*) echo "$label: cannot read $f" ;;
+			*) echo "FAIL: $label failed to read $f for another reason: $out"; exit 1 ;;
+		esac
+	done
 }
 # The postfix processes that face the internet run as postfix.
 denied "postfix user" postfix setpriv --reuid=postfix --regid=postfix --init-groups
@@ -210,5 +216,270 @@ case "$ui_log" in
 	*) echo "FAIL: the sign-in with a long address was not logged"; exit 1 ;;
 esac
 case "$ui_log" in *198.51.100.9*) echo "FAIL: the forged address reached the log"; exit 1 ;; esac
+
+# --- App passwords ---------------------------------------------------------------------------
+APP_USER=carol@example.test
+WRONG="wrong-$PASSWORD"
+# Creates an app password with mailctl and prints it: the last of the three lines mailctl prints.
+add_app_password() { # <name> [--send] [--delete]
+	local name=$1 out
+	shift
+	out=$(mailctl app-password add "$APP_USER" --name "$name" "$@")
+	case "$out" in
+		"ok: added app password \"$name\""*) printf '%s\n' "$out" | tail -n 1 ;;
+		*) echo "FAIL: mailctl app-password add $name printed: $out" >&2; exit 1 ;;
+	esac
+}
+# Deletes the slot files from the generation in use, as a generation written before app
+# passwords (or by an older mailctl) lacks them.
+drop_slot_files() {
+	docker compose run --rm -T --no-deps --entrypoint sh init -c '
+		rm -r "/state/generations/$(readlink /state/generations/current)/dovecot/app"'
+}
+dovecot_log() { docker compose logs --no-color --no-log-prefix dovecot; }
+postfix_log() { docker compose logs --no-color --no-log-prefix postfix; }
+# The account password behaves as today, and a wrong one fails with the same reply and the
+# same log line fail2ban counts. $1 and $2: how many such lines dovecot and postfix must have.
+account_unchanged() {
+	probe login-ok "$APP_USER" "$PASSWORD"
+	probe login-fails "$APP_USER" "$WRONG"
+	probe smtp-ok "$APP_USER" "$PASSWORD"
+	probe smtp-refused "$APP_USER" "$WRONG"
+	sleep 1
+	dovecot_log | probe log-matches dovecot "$APP_USER" "$1"
+	postfix_log | probe log-matches postfix "$APP_USER" "$2"
+}
+
+step "app passwords: empty slot files leave account logins as they are"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$APP_USER" --name Carol
+account_unchanged 1 2
+
+step "app passwords: a generation from before app passwords, with no slot files, is no different"
+drop_slot_files
+sleep 1
+account_unchanged 2 4
+
+step "app passwords: the account password and ten app passwords log in as one address"
+# Slot 1: no send, no delete. Slot 2: send and delete. Slot 3: no send, no delete, after a
+# can-delete slot. Slot 4: send, no delete. Slot 5: delete, no send. Slots 6 to 10: no send,
+# no delete. mailctl fills the lowest free slot, so the order of creation decides the slot.
+declare -a APW
+APW[1]=$(add_app_password "Slot 1")
+APW[2]=$(add_app_password "Slot 2" --send --delete)
+APW[3]=$(add_app_password "Slot 3")
+APW[4]=$(add_app_password "Slot 4" --send)
+APW[5]=$(add_app_password "Slot 5" --delete)
+for n in $(seq 6 10); do APW[n]=$(add_app_password "Slot $n"); done
+listed=$(mailctl app-password list "$APP_USER" | wc -l | tr -d ' ')
+[ "$listed" = 10 ] || { echo "FAIL: mailctl lists $listed app passwords, not 10"; exit 1; }
+out=$(mailctl app-password add "$APP_USER" --name Eleventh 2>&1 || true)
+case "$out" in
+	*"already has 10 app passwords; revoke one first"*) echo "ok: an eleventh is refused" ;;
+	*) echo "FAIL: an eleventh app password was not refused: $out"; exit 1 ;;
+esac
+sleep 1
+for n in $(seq 1 10); do probe login-ok "$APP_USER" "${APW[n]}"; done
+account_unchanged 3 6
+
+step "app passwords: only a password that can send gets past SMTP AUTH"
+probe smtp-refused "$APP_USER" "${APW[1]}"
+probe smtp-refused "$APP_USER" "${APW[3]}"
+probe smtp-refused "$APP_USER" "${APW[5]}"
+probe smtp-ok "$APP_USER" "${APW[4]}"
+probe submission-ok "$APP_USER" "${APW[2]}"
+probe forged-sender "$APP_USER" "${APW[2]}"
+
+step "app passwords: a no-delete password removes nothing"
+# A per-folder ACL file left in the mail (as mailcow's are) must have no effect: this one
+# would give the no-delete group every right in INBOX. A delivery creates the Maildir first.
+first="ci-carol-$(openssl rand -hex 4)"
+probe deliver "$APP_USER" "$first" "first message"
+probe fetch "$APP_USER" "$PASSWORD" "$first" "first message"
+docker compose run --rm -T --no-deps --cap-add DAC_OVERRIDE --entrypoint sh init -c '
+	m=/var/vmail/example.test/carol/Maildir
+	printf "group-override=nodelete lrwstipekxa\n" >"$m/dovecot-acl" && chown 5000:5000 "$m/dovecot-acl"'
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[1]}" "nd1-$(openssl rand -hex 3)" inbox special nested app-made
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[3]}" "nd3-$(openssl rand -hex 3)" inbox
+probe nodelete "$APP_USER" "$PASSWORD" "${APW[4]}" "nd4-$(openssl rand -hex 3)" inbox
+
+step "app passwords: a can-delete password keeps every right"
+probe candelete "$APP_USER" "$PASSWORD" "${APW[2]}" "cd2-$(openssl rand -hex 3)"
+probe candelete "$APP_USER" "$PASSWORD" "${APW[5]}" "cd5-$(openssl rand -hex 3)"
+
+step "app passwords: the only permission error dovecot logs is the known nested-create one"
+other=$(dovecot_log | grep -E 'Error: acl' | grep -v 'No local acl file path' || true)
+[ -z "$other" ] || { echo "FAIL: unexpected acl errors: $other"; exit 1; }
+echo "ok: $(dovecot_log | grep -c 'No local acl file path') known nested-create line(s), nothing else"
+
+step "app passwords: revoked at once, and a replacement in the same slot wins"
+# X and Y land in slot 5 as same-size lines, so only the file's mtime tells dovecot they
+# differ. Each mailctl here is its own container start, so the commands never share a second
+# and this does not exercise GenerationGap; TestGenerationGap covers that.
+expect_ok mailctl app-password revoke "$APP_USER" "Slot 5"
+X=$(add_app_password X)
+sleep 1
+probe login-ok "$APP_USER" "$X"
+probe login-fails "$APP_USER" "${APW[5]}"
+expect_ok mailctl app-password revoke "$APP_USER" X
+Y=$(add_app_password Y)
+sleep 1
+probe login-ok "$APP_USER" "$Y"
+probe login-fails "$APP_USER" "$X"
+
+step "app passwords: an older mailctl's generation, without slot files, drops loaded app passwords"
+# What a rollback below 0.6.0 publishes. Changes are then refused until mailctl apply.
+drop_slot_files
+sleep 1
+probe login-fails "$APP_USER" "$Y"
+probe login-ok "$APP_USER" "$PASSWORD"
+out=$(mailctl app-password revoke "$APP_USER" Y 2>&1 || true)
+case "$out" in
+	*"the files in use do not match the account store"*) echo "ok: a change is refused until mailctl apply" ;;
+	*) echo "FAIL: a change over a generation without slot files was not refused: $out"; exit 1 ;;
+esac
+expect_ok mailctl apply
+sleep 1
+probe login-ok "$APP_USER" "$Y"
+expect_ok mailctl app-password revoke "$APP_USER" --all
+sleep 1
+probe login-fails "$APP_USER" "$Y"
+probe login-fails "$APP_USER" "${APW[2]}"
+
+step "app passwords: the change log names them and holds no password"
+log=$(mailctl log)
+for n in 1 2 3 4; do case "$log" in *"apppassword.add"*"$APP_USER Slot $n ("*) ;; *) echo "FAIL: no add entry for Slot $n"; exit 1 ;; esac; done
+for p in "${APW[@]}" "$X" "$Y"; do
+	case "$log" in *"$p"*) echo "FAIL: the change log holds an app password"; exit 1 ;; esac
+done
+echo "ok: change log has the entries and no password"
+
+# --- The account API -------------------------------------------------------------------------
+API_USER=dave@example.test
+# A JSON body with the address, the password and any further "key": value pairs given.
+body() { # <address> <password> [json fields...]
+	local out="{\"address\":\"$1\",\"password\":\"$2\""
+	shift 2
+	for f in "$@"; do out="$out,$f"; done
+	printf '%s}' "$out"
+}
+field() { # <name> reads a JSON reply on stdin and prints that string field
+	sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p"
+}
+api_error() { # <status> <code> <path> <body> [auth]
+	local out
+	out=$(probe api "$1" "$3" "$4" "${5:-key}")
+	[ "$out" = "{\"error\":\"$2\"}" ] || { echo "FAIL: $3 answered $out, want error $2"; exit 1; }
+	echo "ok: $3 -> $1 $2"
+}
+
+step "account API: the shared key comes first, and a wrong password looks the same whatever its cause"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$API_USER" --name Dave
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add frank@example.test --name Frank
+expect_ok mailctl mailbox state frank@example.test disabled
+probe wait 10.254.78.10:8081
+api_error 401 unauthorized /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" none
+api_error 401 unauthorized /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" wrong
+api_error 403 wrong_password /v1/app-passwords/list "$(body "$API_USER" "$WRONG")"
+api_error 403 wrong_password /v1/app-passwords/list "$(body nobody@example.test "$PASSWORD")"
+api_error 403 wrong_password /v1/app-passwords/list "$(body frank@example.test "$PASSWORD")"
+api_error 404 not_found /v1/nope "$(body "$API_USER" "$PASSWORD")"
+
+step "account API: create, log in with it, list and revoke"
+out=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Claude MCP"')")
+secret=$(printf '%s' "$out" | field secret)
+id=$(printf '%s' "$out" | field id)
+case "$secret" in [a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]) ;; *) echo "FAIL: create answered $out"; exit 1 ;; esac
+sends=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Sender"' '"can_send":true')" | field secret)
+api_error 409 name_taken /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"claude mcp"')"
+api_error 400 invalid_name /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"-x"')"
+api_error 403 wrong_password /v1/app-passwords/list "$(body "$API_USER" "$secret")"
+listed=$(probe api 200 /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")")
+case "$listed" in *'"name":"Sender"'*'"name":"Claude MCP"'*) ;; *) echo "FAIL: list answered $listed"; exit 1 ;; esac
+case "$listed" in *"$secret"*|*secret*) echo "FAIL: the list holds a password"; exit 1 ;; esac
+sleep 1
+probe login-ok "$API_USER" "$secret"
+probe smtp-refused "$API_USER" "$secret"
+probe smtp-ok "$API_USER" "$sends"
+probe nodelete "$API_USER" "$PASSWORD" "$secret" "api-$(openssl rand -hex 3)" inbox
+
+step "account API: logins go on while the serving container is stopped"
+docker compose stop ui
+probe login-ok "$API_USER" "$PASSWORD"
+probe login-ok "$API_USER" "$secret"
+docker compose start ui
+probe wait 10.254.78.10:8081
+
+step "account API: a mailbox that is not active publishes no app password"
+for state in disabled receive-only; do
+	expect_ok mailctl mailbox state "$API_USER" "$state"
+	sleep 1
+	probe login-fails "$API_USER" "$secret"
+	probe login-fails "$API_USER" "$sends"
+done
+expect_ok mailctl mailbox state "$API_USER" active
+sleep 1
+probe login-ok "$API_USER" "$secret"
+probe login-ok "$API_USER" "$sends"
+
+step "account API: revoke takes effect for new logins, on IMAP and SMTP"
+[ "$(probe api 200 /v1/app-passwords/revoke "$(body "$API_USER" "$PASSWORD" "\"id\":\"$id\"")")" = "{}" ] || { echo "FAIL: revoke"; exit 1; }
+api_error 404 not_found /v1/app-passwords/revoke "$(body "$API_USER" "$PASSWORD" "\"id\":\"$id\"")"
+expect_ok mailctl app-password revoke "$API_USER" Sender
+sleep 1
+probe login-fails "$API_USER" "$secret"
+probe login-fails "$API_USER" "$sends"
+probe smtp-refused "$API_USER" "$sends"
+probe login-ok "$API_USER" "$PASSWORD"
+
+step "account API: password change, keeping app passwords and then revoking them"
+kept=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$PASSWORD" '"name":"Kept"')" | field secret)
+api_error 400 password_too_short /v1/password/change "$(body "$API_USER" "$PASSWORD" '"new_password":"elevenchars"')"
+api_error 400 password_not_allowed /v1/password/change "$(body "$API_USER" "$PASSWORD" '"new_password":"abcd-efgh-ijkl-mnop"')"
+NEW="ci-new-password-$(openssl rand -hex 6)"
+[ "$(probe api 200 /v1/password/change "$(body "$API_USER" "$PASSWORD" "\"new_password\":\"$NEW\"")")" = '{"revoked":0}' ] || { echo "FAIL: change"; exit 1; }
+sleep 1
+probe login-fails "$API_USER" "$PASSWORD"
+probe smtp-refused "$API_USER" "$PASSWORD"
+probe login-ok "$API_USER" "$NEW"
+probe smtp-ok "$API_USER" "$NEW"
+probe login-ok "$API_USER" "$kept"
+NEWER="ci-newer-password-$(openssl rand -hex 6)"
+[ "$(probe api 200 /v1/password/change "$(body "$API_USER" "$NEW" "\"new_password\":\"$NEWER\"" '"revoke_app_passwords":true')")" = '{"revoked":1}' ] || { echo "FAIL: change revoking"; exit 1; }
+sleep 1
+probe login-fails "$API_USER" "$kept"
+probe login-ok "$API_USER" "$NEWER"
+
+step "account API: a removed and re-added mailbox has no app passwords"
+again=$(probe api 200 /v1/app-passwords/create "$(body "$API_USER" "$NEWER" '"name":"Again"')" | field secret)
+expect_ok mailctl mailbox remove "$API_USER"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add "$API_USER" --name Dave --adopt-existing-mail
+sleep 1
+probe login-fails "$API_USER" "$again"
+[ -z "$(mailctl app-password list "$API_USER")" ] || { echo "FAIL: the re-added mailbox lists app passwords"; exit 1; }
+
+step "account API: five wrong passwords block the address, not others, and not mail logins"
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | expect_ok mailctl mailbox add erin@example.test --name Erin
+for n in 1 2 3 4 5; do api_error 403 wrong_password /v1/app-passwords/list "$(body erin@example.test "$WRONG")"; done
+api_error 429 too_many_attempts /v1/app-passwords/list "$(body erin@example.test "$PASSWORD")"
+probe api 200 /v1/app-passwords/list "$(body "$API_USER" "$PASSWORD")" >/dev/null
+probe login-ok erin@example.test "$PASSWORD"
+
+step "account API: reachable from nothing but its own network"
+probe not-api http://ui:8080/v1/app-passwords/list "$API_USER" "$PASSWORD"
+probe not-api https://admin.example.test/v1/app-passwords/list "$API_USER" "$PASSWORD"
+PROBE_IMAGE=$(docker compose --profile tools config --images | grep '^python:')
+for svc in proxy rspamd dovecot postfix; do
+	printf '%s: ' "$svc"
+	docker run --rm --network "container:$(docker compose ps -q "$svc")" \
+		-v "$PWD/probe.py:/probe.py:ro" -v "$PWD/$KEYS/tls/tls.crt:/ca.crt:ro" \
+		"$PROBE_IMAGE" python -I /probe.py tcp-refused 10.254.78.10 8081
+done
+ports=$(docker ps --filter "id=$(docker compose ps -q ui)" --format '{{.Ports}}')
+case "$ports" in *'->'*) echo "FAIL: ui publishes a host port: $ports"; exit 1 ;; esac
+echo "ok: ui publishes no host port"
+ui_log=$(docker compose logs --no-color ui)
+case "$ui_log" in *"$PASSWORD"*|*"$secret"*|*"$NEW"*) echo "FAIL: the ui log holds a password"; exit 1 ;; esac
+case "$ui_log" in *"account api: blocked address=\"erin@example.test\""*) echo "ok: the block is logged" ;; *) echo "FAIL: no block line"; exit 1 ;; esac
+if printf '%s\n' "$ui_log" | grep -E 'account api.*failed from=' >/dev/null; then echo "FAIL: an account API line has the admin ban rule's form"; exit 1; fi
 
 printf '\nall checks passed\n'

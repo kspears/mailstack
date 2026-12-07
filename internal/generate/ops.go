@@ -115,6 +115,44 @@ func (a *Admin) SetPassword(actor, address, password string) (string, error) {
 	})
 }
 
+// ChangeOwnPassword is an owner's own password change: SetPassword and, with revokeAll,
+// the revocation of every app password of the mailbox, in one change. It returns how many
+// app passwords it revoked.
+func (a *Admin) ChangeOwnPassword(actor, address, password string, revokeAll bool) (int, error) {
+	addr, err := validate.Address(address)
+	if err != nil {
+		return 0, err
+	}
+	hash, err := hashChecked(password)
+	if err != nil {
+		return 0, err
+	}
+	revoked := 0
+	_, err = a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
+		if !hasMailbox(snap, addr) {
+			return changes{}, fmt.Errorf("no mailbox %s", addr)
+		}
+		if err := tx.SetHash(addr, hash); err != nil {
+			return changes{}, err
+		}
+		c := changes{"changed password for " + addr, []logLine{{"mailbox.passwd", addr}}}
+		if !revokeAll {
+			return c, nil
+		}
+		logs, err := removeAppPasswords(tx, snap, addr)
+		if err != nil {
+			return changes{}, err
+		}
+		revoked = len(logs)
+		c.log = append(c.log, logs...)
+		return c, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return revoked, nil
+}
+
 func (a *Admin) SetMailboxState(actor, address string, state store.State) (string, error) {
 	addr, err := validate.Address(address)
 	if err != nil {
@@ -285,7 +323,7 @@ func grant(mailbox, address string) (store.Grant, error) {
 }
 
 func hashChecked(password string) (string, error) {
-	if err := validate.Password(password); err != nil {
+	if err := validate.MailboxPassword(password); err != nil {
 		return "", err
 	}
 	return store.HashPassword(password)
@@ -296,6 +334,16 @@ func refuseIfTargeted(snap store.Snapshot, address string) error {
 		return fmt.Errorf("cannot remove %s: alias %s still delivers to it; remove or retarget the alias first", address, strings.Join(by, ", "))
 	}
 	return nil
+}
+
+// ActiveMailbox returns the mailbox at address when it is active, the one state in which
+// its owner may log in or use the account API.
+func ActiveMailbox(snap store.Snapshot, address string) (store.Mailbox, bool) {
+	i := slices.IndexFunc(snap.Mailboxes, func(m store.Mailbox) bool { return m.Address == address })
+	if i < 0 || snap.Mailboxes[i].State != store.Active {
+		return store.Mailbox{}, false
+	}
+	return snap.Mailboxes[i], true
 }
 
 func hasMailbox(snap store.Snapshot, address string) bool {

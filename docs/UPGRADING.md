@@ -103,3 +103,30 @@ older values.
 
 Mail is encrypted with a site key pair (`crypt_global_*`). Back up the private key
 with the mail; without it every stored message is unreadable.
+
+## App passwords (mailctl 0.6.0)
+
+mailctl 0.6.0 adds app passwords and the account API. Deploy in this order:
+
+1. **The mailctl (admin) image.** With `MAILCTL_API_LISTEN` unset and no app passwords it
+   behaves as before. Its first change writes the 20 app-password slot files
+   (`dovecot/app/`); run `mailctl apply` once after the upgrade so the current generation has
+   them before dovecot is told to read them.
+2. **The Postbox image with the app-password form check.** Postbox refuses a password of the
+   app-password form at sign-in; that check is what keeps app passwords out of webmail. Never
+   run a Postbox older than that while dovecot accepts app passwords.
+3. **Dovecot's configuration, the account network and the API key** (the iac role). Only
+   now do app passwords log in.
+
+Rolling the admin image back below 0.6.0 works: an older mailctl opens the store (now at
+schema version 3) and ignores its app passwords. Its changes write no slot files, so every
+app password stops logging in until mailctl is 0.6.0 again. Dovecot's configuration can
+stay: missing slot files leave account logins as they are. After rolling forward, run `mailctl apply` to publish the app passwords again.
+From 0.6.0 on, mailctl refuses a store at a schema version newer than it knows, so the next
+rollback across a schema change fails loudly instead.
+
+"Cannot delete" depends on four settings in dovecot's configuration: `acl` in
+`mail_plugins`, `acl_driver = vfile`, `acl_globals_only = yes`, and the
+`acl group-override=nodelete { rights = lrwsipk }` entry. It fails open and silently: without
+any one of them a no-delete app password has full rights. A dovecot upgrade that renames any
+of them must be checked against the no-delete probe in `deploy/ci/test.sh`.

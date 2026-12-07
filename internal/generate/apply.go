@@ -33,22 +33,29 @@ type Config struct {
 	// and postfix, which also mounts the generations, cannot. ConfigFromEnv always sets it;
 	// 0, for a Config built in a test, leaves the owner as written.
 	DovecotUID int
-	Timeout    time.Duration
-	Poll       time.Duration
-	Now        func() time.Time
+	// GenerationGap keeps a new generation's files out of the second in which the
+	// generation in use was written. dovecot rereads a passwd-file only when its mtime, in
+	// whole seconds, or its size changes, so a changed password of the same length written
+	// within the same second would leave the old one valid. ConfigFromEnv sets one second;
+	// 0, for a Config built in a test, waits for nothing.
+	GenerationGap time.Duration
+	Timeout       time.Duration
+	Poll          time.Duration
+	Now           func() time.Time
 }
 
 // ConfigFromEnv reads MAILCTL_* settings through getenv.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		State:      cmp.Or(getenv("MAILCTL_STATE"), "/data/mailstack"),
-		MailRoot:   cmp.Or(getenv("MAILCTL_MAIL_ROOT"), "/var/vmail"),
-		IndexRoot:  cmp.Or(getenv("MAILCTL_INDEX_ROOT"), "/var/vmail_index"),
-		WatcherOff: getenv("MAILCTL_WATCHER") == "off",
-		DovecotUID: defaultDovecotUID,
-		Timeout:    30 * time.Second,
-		Poll:       100 * time.Millisecond,
-		Now:        time.Now,
+		State:         cmp.Or(getenv("MAILCTL_STATE"), "/data/mailstack"),
+		MailRoot:      cmp.Or(getenv("MAILCTL_MAIL_ROOT"), "/var/vmail"),
+		IndexRoot:     cmp.Or(getenv("MAILCTL_INDEX_ROOT"), "/var/vmail_index"),
+		WatcherOff:    getenv("MAILCTL_WATCHER") == "off",
+		DovecotUID:    defaultDovecotUID,
+		GenerationGap: time.Second,
+		Timeout:       30 * time.Second,
+		Poll:          100 * time.Millisecond,
+		Now:           time.Now,
 	}
 	if s := getenv("MAILCTL_APPLY_TIMEOUT"); s != "" {
 		d, err := time.ParseDuration(s)
@@ -78,6 +85,51 @@ type Admin struct {
 	cfg  Config
 	st   *store.Store
 	gens string
+
+	// deadline, when set, bounds the wait for the lock and for the watcher together; see
+	// WithDeadline. pin, when set, holds every change to one mailbox's password; see Pinned.
+	deadline time.Time
+	pin      *pin
+}
+
+type pin struct{ address, hash string }
+
+// ErrUnavailable is wrapped by every failure that means "try again later": the lock or the
+// watcher took too long, or the watcher refused the generation. Nothing has changed.
+var ErrUnavailable = errors.New("unavailable")
+
+// ErrWrongPassword is wrapped when a Pinned change finds the mailbox's password is no
+// longer the one it was checked against. Nothing has changed.
+var ErrWrongPassword = errors.New("wrong password")
+
+// WithDeadline returns a copy of a whose changes give up with ErrUnavailable once
+// deadline passes, whether still waiting for the lock or for the watcher. The copy shares
+// a's store; close only a.
+func (a *Admin) WithDeadline(deadline time.Time) *Admin {
+	c := *a
+	c.deadline = deadline
+	return &c
+}
+
+// Pinned returns a copy of a whose changes run only while address is an active mailbox
+// whose password hash is still hash, and otherwise fail with ErrWrongPassword. The account
+// API checks the owner's password before a change, then queues for the lock; without the
+// pin, a change queued behind the owner's own password change would outlive it. The copy
+// shares a's store; close only a.
+func (a *Admin) Pinned(address, hash string) *Admin {
+	c := *a
+	c.pin = &pin{address, hash}
+	return &c
+}
+
+func (a *Admin) checkPin(snap store.Snapshot) error {
+	if a.pin == nil {
+		return nil
+	}
+	if m, ok := ActiveMailbox(snap, a.pin.address); !ok || m.Hash != a.pin.hash {
+		return kindError{ErrWrongPassword, fmt.Sprintf("the password of %s changed before the change ran", a.pin.address)}
+	}
+	return nil
 }
 
 // Open creates the state directory if needed and opens the store. A missing
@@ -149,22 +201,44 @@ func (a *Admin) IndexPath(address string) string {
 
 type change struct{ action, subject, summary string }
 
+// changes is a summary and the change-log entries written in the same transaction,
+// such as one per app password a "revoke all" removes. No entries means nothing
+// changed: no generation is written.
+type changes struct {
+	summary string
+	log     []logLine
+}
+
+type logLine struct{ action, subject string }
+
 // change runs fn in a store transaction and applies the result as a new
 // generation. Either both the store and the daemons' files move, or neither.
 // It refuses to run when the files in use are not what the store renders.
 func (a *Admin) change(actor string, fn func(tx *store.Tx, snap store.Snapshot) (change, error)) (string, error) {
+	return a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
+		c, err := fn(tx, snap)
+		return changes{c.summary, []logLine{{c.action, c.subject}}}, err
+	})
+}
+
+// changeMany is change for a change that logs several entries, or may turn out to be
+// none at all.
+func (a *Admin) changeMany(actor string, fn func(tx *store.Tx, snap store.Snapshot) (changes, error)) (string, error) {
 	return a.run(actor, a.requireCurrentMatches, fn)
 }
 
 // run is the one pipeline every change takes, under the lock and in one store
 // transaction: guard looks at the store as it was, fn changes it, then the result
 // is validated, applied as one generation and committed.
-func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *store.Tx, snap store.Snapshot) (change, error)) (string, error) {
+func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *store.Tx, snap store.Snapshot) (changes, error)) (string, error) {
 	unlock, err := a.lock()
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
+	if err := a.waitPastCurrent(); err != nil {
+		return "", err
+	}
 	tx, err := a.st.Begin()
 	if err != nil {
 		return "", err
@@ -177,9 +251,15 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err := guard(before); err != nil {
 		return "", err
 	}
+	if err := a.checkPin(before); err != nil {
+		return "", err
+	}
 	c, err := fn(tx, before)
 	if err != nil {
 		return "", err
+	}
+	if len(c.log) == 0 {
+		return c.summary, nil
 	}
 	after, err := tx.Snapshot()
 	if err != nil {
@@ -188,8 +268,10 @@ func (a *Admin) run(actor string, guard func(store.Snapshot) error, fn func(tx *
 	if err := validate.Consistency(after); err != nil {
 		return "", err
 	}
-	if err := tx.Log(a.cfg.Now(), actor, c.action, c.subject); err != nil {
-		return "", err
+	for _, l := range c.log {
+		if err := tx.Log(a.cfg.Now(), actor, l.action, l.subject); err != nil {
+			return "", err
+		}
 	}
 	id, err := a.deploy(Render(after))
 	if err != nil {
@@ -225,8 +307,8 @@ func (a *Admin) Apply(actor string, publishEmpty bool) (string, error) {
 		}
 		return errors.New("the account store is empty but the files in use are not; refusing to remove every account. Restore store.db from backup, or pass --publish-empty if this is intended")
 	}
-	return a.run(actor, guard, func(*store.Tx, store.Snapshot) (change, error) {
-		return change{"apply", "-", "applied current account set"}, nil
+	return a.run(actor, guard, func(*store.Tx, store.Snapshot) (changes, error) {
+		return changes{"applied current account set", []logLine{{"apply", "-"}}}, nil
 	})
 }
 
@@ -238,11 +320,28 @@ func (a *Admin) lock() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("take lock: %w", err)
+	if a.deadline.IsZero() {
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("take lock: %w", err)
+		}
+		return func() { f.Close() }, nil
 	}
-	return func() { f.Close() }, nil
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("take lock: %w", err)
+		}
+		if time.Now().After(a.deadline) {
+			f.Close()
+			return nil, kindError{ErrUnavailable, "timed out waiting for another change to finish"}
+		}
+		time.Sleep(a.cfg.Poll)
+	}
 }
 
 // currentFiles reads generations/current. exists is false before the first generation.
@@ -436,17 +535,53 @@ func (a *Admin) deploy(files Files) (string, error) {
 	return id, nil
 }
 
+// waitPastCurrent sleeps until GenerationGap past the start of the second in which the
+// newest of the generation in use's secret files was written. The next generation then
+// lands in a later second, so dovecot, which rereads a passwd-file only when its mtime
+// second or size changes, never mistakes it for a file it has already loaded. It runs
+// under the lock and before the store transaction, so only the next change waits. The
+// sleep never exceeds GenerationGap, so a current generation dated in the future (a
+// restore, a clock step) cannot hold the lock for longer.
+func (a *Admin) waitPastCurrent() error {
+	gap := a.cfg.GenerationGap
+	if gap <= 0 {
+		return nil
+	}
+	var latest time.Time
+	for _, n := range fileNames {
+		if !isSecretFile(n) {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(a.gens, "current", n)); err == nil && fi.ModTime().After(latest) {
+			latest = fi.ModTime()
+		}
+	}
+	d := min(time.Until(latest.Truncate(time.Second).Add(gap)), gap)
+	if d <= 0 {
+		return nil
+	}
+	if !a.deadline.IsZero() && time.Now().Add(d).After(a.deadline) {
+		return kindError{ErrUnavailable, "timed out waiting for the previous change to age past dovecot's file check"}
+	}
+	time.Sleep(d)
+	return nil
+}
+
 func (a *Admin) wait(id string) error {
-	deadline := time.Now().Add(a.cfg.Timeout)
+	start := time.Now()
+	deadline := start.Add(a.cfg.Timeout)
+	if !a.deadline.IsZero() && a.deadline.Before(deadline) {
+		deadline = a.deadline
+	}
 	for {
 		if v, ok := ParseVerdict(readWatcherStatus(filepath.Join(watcherDir(a.cfg), "status"))); ok && v.ID == id {
 			if !v.Rejected {
 				return nil
 			}
-			return fmt.Errorf("postfix rejected generation %s: %s", id, v.Message)
+			return kindError{ErrUnavailable, fmt.Sprintf("postfix rejected generation %s: %s", id, v.Message)}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", a.cfg.Timeout, id)
+			return kindError{ErrUnavailable, fmt.Sprintf("timed out after %s waiting for the postfix watcher to accept generation %s; is it running?", deadline.Sub(start).Round(100*time.Millisecond), id)}
 		}
 		time.Sleep(a.cfg.Poll)
 	}
@@ -493,8 +628,9 @@ func (a *Admin) prune() {
 }
 
 // writeGeneration writes every file and makes the result durable: the files are
-// fsynced, then the directories that hold them. dovecot/users is 0400 and owned by
-// dovecotUID (see Config.DovecotUID); everything else is 0644.
+// fsynced, then the directories that hold them. dovecot/users and the app password
+// files are 0400 and owned by dovecotUID (see Config.DovecotUID); everything else is
+// 0644.
 func writeGeneration(dir string, files Files, dovecotUID int) error {
 	for _, name := range fileNames {
 		path := filepath.Join(dir, name)
@@ -502,14 +638,14 @@ func writeGeneration(dir string, files Files, dovecotUID int) error {
 			return err
 		}
 		mode, uid := os.FileMode(0o644), 0
-		if name == FileUsers {
+		if isSecretFile(name) {
 			mode, uid = 0o400, dovecotUID
 		}
 		if err := writeSynced(path, files[name], mode, uid); err != nil {
 			return err
 		}
 	}
-	for _, d := range []string{filepath.Join(dir, "dovecot"), filepath.Join(dir, "postfix"), dir} {
+	for _, d := range []string{filepath.Join(dir, appDir), filepath.Join(dir, "dovecot"), filepath.Join(dir, "postfix"), dir} {
 		if err := os.Chmod(d, 0o755); err != nil {
 			return err
 		}

@@ -192,6 +192,7 @@ func TestEveryRouteNeedsASession(t *testing.T) {
 		for _, tc := range []struct{ method, path string }{
 			{"GET", "/"}, {"GET", "/status"}, {"GET", "/mailboxes"}, {"GET", "/mailboxes/edit?address=a@example.test"}, {"GET", "/mailboxes/remove?address=a@example.test"},
 			{"POST", "/mailboxes/add"}, {"POST", "/mailboxes/password"}, {"POST", "/mailboxes/state"}, {"POST", "/mailboxes/remove"},
+			{"POST", "/mailboxes/app-passwords/revoke"}, {"POST", "/mailboxes/app-passwords/revoke-all"},
 			{"GET", "/aliases"}, {"GET", "/aliases/edit?address=a@example.test"}, {"POST", "/aliases/add"}, {"POST", "/aliases/targets"}, {"POST", "/aliases/remove"},
 			{"POST", "/sendas/add"}, {"POST", "/sendas/remove"},
 			{"GET", "/domains"}, {"GET", "/sendas"}, {"GET", "/log"},
@@ -611,3 +612,67 @@ func TestLogTimesArePacific(t *testing.T) {
 }
 
 func regexpMatch(pattern, s string) bool { return regexp.MustCompile(pattern).MatchString(s) }
+
+func TestAppPasswordSection(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	const alice = "alice@example.test"
+	const page = "/mailboxes/edit?address=" + alice
+	if body := u.get(page).body; !strings.Contains(body, "<h2>App passwords</h2>") || !strings.Contains(body, "No app passwords.") || strings.Contains(body, "Revoke all") {
+		t.Fatalf("empty section wrong:\n%s", body)
+	}
+	var secrets []string
+	for _, p := range []struct {
+		name      string
+		send, del bool
+	}{{"Claude MCP", false, false}, {"Phone <b>", true, true}} {
+		_, _, secret, err := u.admin.AddAppPassword("cli:alex", alice, p.name, p.send, p.del)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secrets = append(secrets, secret)
+	}
+	body := u.get(page).body
+	for _, want := range []string{"<th>Name</th><th>Access</th><th>Created</th><th>Created by</th>",
+		"<td>Claude MCP</td><td>Cannot send or delete</td>", "<td>Phone &lt;b&gt;</td><td>Can send and delete</td>",
+		"<td>cli:alex</td>", "Revoke all"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Count(body, `action="/mailboxes/app-passwords/revoke"`) != 2 {
+		t.Error("want one Revoke form per app password")
+	}
+	for _, secret := range append(secrets, "SSHA256") {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows %q", secret)
+		}
+	}
+	for _, p := range []string{"/mailboxes", page, "/log", "/aliases", "/sendas", "/status", "/account"} {
+		if strings.Contains(u.get(p).body, "app-passwords/add") {
+			t.Errorf("%s offers to create an app password", p)
+		}
+	}
+
+	list, _ := u.admin.AppPasswords(alice)
+	r := u.post("/mailboxes/app-passwords/revoke", url.Values{"address": {alice}, "id": {list[0].ID}})
+	wantFlash(t, r, `ok: revoked app password "Phone <b>" of alice@example.test`)
+	if !strings.Contains(r.body, "<td>Claude MCP</td>") || strings.Contains(r.body, "Phone &lt;b&gt;</td>") {
+		t.Errorf("not back on the mailbox page with one left:\n%s", r.body)
+	}
+	r = u.post("/mailboxes/app-passwords/revoke", url.Values{"address": {alice}, "id": {list[0].ID}})
+	wantFlash(t, r, "error: alice@example.test has no such app password")
+
+	if _, _, _, err := u.admin.AddAppPassword("cli:alex", alice, "Laptop", false, false); err != nil {
+		t.Fatal(err)
+	}
+	r = u.post("/mailboxes/app-passwords/revoke-all", url.Values{"address": {alice}})
+	wantFlash(t, r, "ok: revoked 2 app passwords of alice@example.test")
+	if !strings.Contains(r.body, "No app passwords.") || len(u.snapshot().AppPasswords) != 0 {
+		t.Errorf("revoke all left app passwords:\n%s", r.body)
+	}
+	entries, _ := u.admin.Log()
+	if last := entries[len(entries)-1]; last.Actor != adminEmail || last.Action != "apppassword.revoke" {
+		t.Errorf("last log entry = %+v", last)
+	}
+}

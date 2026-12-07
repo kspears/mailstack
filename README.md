@@ -37,6 +37,8 @@ watcher/status              written by the postfix watcher: which set it last ch
 watcher/heartbeat           rewritten by the postfix watcher on every pass; its mtime shows it is alive
 generations/<id>/           one complete set of generated files
   dovecot/users             passwd-file: address and hash; uid, gid and home are empty
+  dovecot/app/imap.1..10    passwd-file: app password slot n of each active mailbox
+  dovecot/app/smtp.1..10    the same, holding only the app passwords that can send
   postfix/domains           texthash: hosted domains
   postfix/mailboxes         texthash: deliverable addresses
   postfix/aliases           texthash: alias -> targets
@@ -48,6 +50,16 @@ generations/pending         relative symlink: a set waiting for postfix to accep
 `dovecot/users` carries no uid, gid or home, so the generated files depend on the store alone.
 Dovecot's `mail_uid`, `mail_gid` and `mail_home` settings own those, and `MAILCTL_MAIL_ROOT` is
 never rendered into a file.
+
+Each mailbox has up to 10 app passwords (`mailctl app-password`), one per numbered slot, and
+dovecot has one passdb per slot after the account password's, its file chosen by the
+protocol of the login. A line in `imap.n` for a password that cannot delete ends
+`userdb_acl_groups=nodelete`, which dovecot's ACL settings turn into "no delete, expunge or
+folder removal". All 20 files are written on every change, empty when unused, 0400 and owned
+by `MAILCTL_DOVECOT_UID` like `dovecot/users`. A generation from before app passwords has
+none of them and still matches the store. dovecot rereads a passwd-file only when its mtime
+second or size changes, so a change to any of these files waits until a later second than
+the generation in use was written.
 
 Postfix faces the internet, so it mounts only `generations/` (read-only) and `watcher/`
 (read-write); dovecot mounts only `generations/` (read-only). Neither sees `store.db` or
@@ -108,7 +120,7 @@ store is created as usual.
 | `MAILCTL_INDEX_ROOT` | `/var/vmail_index` | dovecot's indexes, `<root>/<address>`; written only by `mailbox purge-removed` |
 | `MAILCTL_APPLY_TIMEOUT` | `30s` | how long to wait for the watcher's `status` |
 | `MAILCTL_WATCHER` | unset | `off` skips the wait (tests, first bootstrap) |
-| `MAILCTL_DOVECOT_UID` | `999` | owner of `dovecot/users` (mode 0400), the `dovecot` user in the dovecot/dovecot image; see `Config.DovecotUID`. Needs the `CHOWN` capability wherever mailctl makes changes |
+| `MAILCTL_DOVECOT_UID` | `999` | owner of `dovecot/users` and `dovecot/app/*` (mode 0400), the `dovecot` user in the dovecot/dovecot image; see `Config.DovecotUID`. Needs the `CHOWN` capability wherever mailctl makes changes |
 
 The change log names the operator from `SUDO_USER`, then `USER`. A host wrapper that runs
 `docker compose run admin ...` must pass it in (`-e SUDO_USER`), or every CLI change is
@@ -196,6 +208,12 @@ connections, queued mail kept) is what ends a submission session sending as it.
 | `MAILCTL_TRUSTED_PROXY` | required | the proxy's IP address. Only a connection from exactly this address may say who the visitor is. One address, never a network. `serve` refuses to start without it, except under `MAILCTL_DEV=1`: every failed sign-in would otherwise be logged, and banned, under the proxy's own address |
 | `MAILCTL_CLIENT_ADDR_HEADER` | `X-Forwarded-For` | the header the proxy puts the visitor's address in; the last entry is used |
 | `MAILCTL_DEV` | unset | `1` serves over plain HTTP for local work: cookies lose `Secure` and the `__Host-` prefix. Refused unless `MAILCTL_LISTEN` is loopback (`127.0.0.1:`, `localhost:`, `[::1]:`) |
+| `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. It must name one address: `serve` refuses a wildcard such as `:8081`. Unset: the API is off |
+| `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes on one line (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
+
+The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
+Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the
+account API, or with `mailctl app-password add`; the UI cannot create one and never shows one.
 
 ### Status page
 
@@ -290,6 +308,33 @@ session's cookie opens the rspamd UI and nothing else, the admin cookie is never
 rspamd hostname, and the rspamd session ends with the admin session it came from. The
 hand-off ticket travels in a query string once, so keep the proxy from logging query
 strings on `/_mailstack/finish`.
+
+### The account API
+
+With `MAILCTL_API_LISTEN` set, `serve` also answers a small JSON API on that address, apart
+from the UI: what a mailbox owner may do to their own account. Postbox is its only client.
+The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.md`.
+
+- Every call is a `POST` carrying `Authorization: Bearer <key>` (the key file's text, checked
+  before the body is read) and a JSON body with the mailbox's `address` and its account
+  `password`. A wrong password, an unknown or inactive address and an app password all get
+  `403 wrong_password` after the same bcrypt work.
+- `/v1/app-passwords/list`, `/create` (`name`, `can_send`, `can_delete`; the reply carries
+  the `secret` once), `/revoke` (`id`), and `/v1/password/change` (`new_password`,
+  `revoke_app_passwords`).
+- Five wrong passwords for one address in 15 minutes answer `429 too_many_attempts` for that
+  address for 15 minutes; the count is in memory and a restart clears it. Each wrong password
+  is logged as `account api: wrong password for address="..."` and a block as
+  `account api: blocked address="..."`: neither has the `failed from=` form the admin
+  sign-in ban rule matches, because every call comes from Postbox's address.
+- A change is pinned to the password it was checked against: if the mailbox's password
+  changes while the call waits for the lock, it is refused with `403` and changes nothing.
+  Lock and watcher together wait at most `MAILCTL_APPLY_TIMEOUT`, then answer
+  `503 unavailable`, again changing nothing.
+
+The API has no TLS and no authentication beyond the key and the mailbox password, so it
+must listen on a network only Postbox can reach: not the proxy's, and never a published
+port. `deploy/ci/compose.yaml` puts it on an internal network of its own.
 
 ### Running it locally
 

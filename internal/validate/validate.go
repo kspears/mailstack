@@ -5,9 +5,11 @@ package validate
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kspears/mailstack/internal/store"
 )
@@ -19,15 +21,62 @@ const (
 
 const localChars = "abcdefghijklmnopqrstuvwxyz0123456789._+=-"
 
+// Password's refusals.
+var (
+	ErrPasswordTooShort = fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+	ErrPasswordTooLong  = fmt.Errorf("password must be at most %d bytes", maxPasswordLen)
+)
+
 // Password checks length only; there are no composition rules.
 func Password(pw string) error {
 	if len(pw) < MinPasswordLen {
-		return fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+		return ErrPasswordTooShort
 	}
 	if len(pw) > maxPasswordLen {
-		return fmt.Errorf("password must be at most %d bytes", maxPasswordLen)
+		return ErrPasswordTooLong
 	}
 	return nil
+}
+
+// appPasswordForm is the only form an app password takes.
+var appPasswordForm = regexp.MustCompile(`^[a-z]{4}(-[a-z]{4}){3}$`)
+
+// ErrAppPasswordForm refuses an account password that looks like an app password.
+// Postbox refuses that form at sign-in without asking the mail server, which is what
+// keeps app passwords out of it, so an account password must never have it.
+var ErrAppPasswordForm = errors.New("password must not have the form of an app password")
+
+// MailboxPassword checks a mailbox's account password: Password's rules, and not the form
+// of an app password. Admin sign-in passwords use Password alone.
+func MailboxPassword(pw string) error {
+	if err := Password(pw); err != nil {
+		return err
+	}
+	if appPasswordForm.MatchString(pw) {
+		return ErrAppPasswordForm
+	}
+	return nil
+}
+
+// ErrAppPasswordName is every refusal of an app password's name.
+var ErrAppPasswordName = errors.New(`the name must be 1 to 64 characters, with no control characters and no leading "-"`)
+
+// AppPasswordName trims surrounding spaces and checks the rest: 1 to 64 code points, no
+// control or format characters, and no leading "-", which the command line would read
+// as a flag.
+func AppPasswordName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	n := 0
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			return "", ErrAppPasswordName
+		}
+		n++
+	}
+	if n == 0 || n > 64 || strings.HasPrefix(name, "-") {
+		return "", ErrAppPasswordName
+	}
+	return name, nil
 }
 
 // Domain lower-cases and validates a hostname with at least two labels.
