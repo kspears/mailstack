@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -193,32 +194,61 @@ func restrict(path string) error {
 	return nil
 }
 
+// migrate brings the schema up to date. Two processes can open an old store at
+// once (the admin UI and a mailctl command), so the version is read again under
+// the write lock before anything is applied: the one that waited finds the
+// migrations done.
 func (s *Store) migrate() error {
-	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	ctx := context.Background()
+	if v, err := schemaVersion(ctx, s.db); err != nil || v == len(migrations) {
 		return err
 	}
-	if v > len(migrations) {
-		return fmt.Errorf("the account store is at schema version %d but this mailctl knows only %d; it was written by a newer mailctl, so use that one (or restore a backup made by this one)", v, len(migrations))
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	err = upgrade(ctx, conn)
+	if err == nil {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
+		conn.ExecContext(ctx, "ROLLBACK")
+	}
+	return err
+}
+
+// upgrade applies the pending migrations; the caller holds the write lock.
+func upgrade(ctx context.Context, conn *sql.Conn) error {
+	v, err := schemaVersion(ctx, conn)
+	if err != nil {
+		return err
 	}
 	for ; v < len(migrations); v++ {
-		tx, err := s.db.Begin()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(migrations[v]); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
+		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", len(migrations)))
+	return err
+}
+
+// schemaVersion reads the store's user_version and refuses one newer than this
+// binary knows.
+func schemaVersion(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (int, error) {
+	var v int
+	if err := q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
+	}
+	if v > len(migrations) {
+		return 0, fmt.Errorf("the account store is at schema version %d but this mailctl knows only %d; it was written by a newer mailctl, so use that one (or restore a backup made by this one)", v, len(migrations))
+	}
+	return v, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
