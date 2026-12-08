@@ -159,6 +159,10 @@ func open(path string) (*Store, error) {
 	// An account change holds the write lock while it waits for postfix to accept
 	// the new files, 30 seconds by default. A sign-in arriving meanwhile has to
 	// write too (a spent code, a session), and must wait that out, not fail.
+	// Every transaction here writes, so each takes the write lock at BEGIN, where
+	// the busy timeout applies: a deferred one that read first would get
+	// SQLITE_BUSY at once when it came to write.
+	q.Add("_txlock", "immediate")
 	q.Add("_pragma", "busy_timeout(45000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	db, err := sql.Open("sqlite", "file:"+url.PathEscape(path)+"?"+q.Encode())
@@ -193,32 +197,49 @@ func restrict(path string) error {
 	return nil
 }
 
+// migrate brings the schema up to date. Two processes can open an old store at
+// once (the admin UI and a mailctl command), so the version is read again inside
+// the transaction, which holds the write lock from BEGIN: the one that waited
+// finds the migrations done. The first read takes no lock, so opening a current
+// store never waits behind an account change.
 func (s *Store) migrate() error {
-	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	v, err := schemaVersion(s.db)
+	if err != nil {
 		return err
 	}
-	if v > len(migrations) {
-		return fmt.Errorf("the account store is at schema version %d but this mailctl knows only %d; it was written by a newer mailctl, so use that one (or restore a backup made by this one)", v, len(migrations))
+	if v == len(migrations) {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if v, err = schemaVersion(tx); err != nil {
+		return err
 	}
 	for ; v < len(migrations); v++ {
-		tx, err := s.db.Begin()
-		if err != nil {
-			return err
-		}
 		if _, err := tx.Exec(migrations[v]); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
-	return nil
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(migrations))); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// schemaVersion reads the store's user_version and refuses one newer than this
+// binary knows.
+func schemaVersion(q querier) (int, error) {
+	var v int
+	if err := q.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
+	}
+	if v > len(migrations) {
+		return 0, fmt.Errorf("the account store is at schema version %d but this mailctl knows only %d; it was written by a newer mailctl, so use that one (or restore a backup made by this one)", v, len(migrations))
+	}
+	return v, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -234,6 +255,7 @@ func (s *Store) CopyTo(path string) error {
 
 type querier interface {
 	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // Snapshot reads the current account set.

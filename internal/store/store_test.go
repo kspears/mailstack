@@ -1,10 +1,14 @@
 package store
 
 import (
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -115,5 +119,101 @@ func TestCheckPassword(t *testing.T) {
 	}
 	if CheckPassword(h, strings.Repeat("x", 73)) {
 		t.Error("a 73-byte password matched")
+	}
+}
+
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := len(migrations) - 1
+	for _, q := range migrations[:old] {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			s, err := Open(path)
+			if err != nil {
+				t.Errorf("concurrent Open: %v", err)
+				return
+			}
+			s.Close()
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, err := schemaVersion(s.db); err != nil || v != len(migrations) {
+		t.Errorf("user_version = %d, %v; want %d", v, err, len(migrations))
+	}
+}
+
+// A transaction that reads before it writes waits for another writer instead of
+// failing with SQLITE_BUSY when it comes to write.
+func TestReadThenWriteWaitsForWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	s1, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	tx1, err := s1.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx1.Rollback()
+	if err := tx1.AddDomain("one.test"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		tx2, err := s2.Begin()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer tx2.Rollback()
+		if _, err := tx2.Snapshot(); err != nil {
+			done <- err
+			return
+		}
+		if err := tx2.AddDomain("two.test"); err != nil {
+			done <- err
+			return
+		}
+		done <- tx2.Commit()
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("second writer: %v", err)
+	}
+	if snap, _ := s1.Snapshot(); len(snap.Domains) != 2 {
+		t.Errorf("domains = %v, want both", snap.Domains)
 	}
 }
