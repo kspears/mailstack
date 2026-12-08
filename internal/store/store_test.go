@@ -2,11 +2,13 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -122,53 +124,96 @@ func TestCheckPassword(t *testing.T) {
 
 func TestConcurrentOpenMigratesOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.db")
-	s, err := Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("DROP TABLE app_passwords; PRAGMA user_version = 2"); err != nil {
+	old := len(migrations) - 1
+	for _, q := range migrations[:old] {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", old)); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
 
-	const openers = 8
 	start := make(chan struct{})
-	errs := make(chan error, openers)
 	var wg sync.WaitGroup
-	for range openers {
+	for range 8 {
 		wg.Go(func() {
 			<-start
 			s, err := Open(path)
-			if err == nil {
-				s.Close()
+			if err != nil {
+				t.Errorf("concurrent Open: %v", err)
+				return
 			}
-			errs <- err
+			s.Close()
 		})
 	}
 	close(start)
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Errorf("concurrent Open: %v", err)
-		}
-	}
 
-	s, err = Open(path)
+	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	if v, err := schemaVersion(s.db); err != nil || v != len(migrations) {
+		t.Errorf("user_version = %d, %v; want %d", v, err, len(migrations))
+	}
+}
+
+// A transaction that reads before it writes waits for another writer instead of
+// failing with SQLITE_BUSY when it comes to write.
+func TestReadThenWriteWaitsForWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	s1, err := Create(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if v != len(migrations) {
-		t.Errorf("user_version = %d, want %d", v, len(migrations))
+	defer s1.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	tx1, err := s1.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx1.Rollback()
+	if err := tx1.AddDomain("one.test"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		tx2, err := s2.Begin()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer tx2.Rollback()
+		if _, err := tx2.Snapshot(); err != nil {
+			done <- err
+			return
+		}
+		if err := tx2.AddDomain("two.test"); err != nil {
+			done <- err
+			return
+		}
+		done <- tx2.Commit()
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("second writer: %v", err)
+	}
+	if snap, _ := s1.Snapshot(); len(snap.Domains) != 2 {
+		t.Errorf("domains = %v, want both", snap.Domains)
 	}
 }
