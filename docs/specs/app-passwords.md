@@ -60,11 +60,12 @@ Deferred (each needs its own spec if it is ever wanted):
   covers other mail clients. The data model here must not prevent it.
 - Creating an app password from the admin UI. Admins create from the command line only.
 
-Separate spec, not started:
+Separate spec:
 
-- The MCP server itself. It is this feature's first consumer: it speaks IMAP and SMTP directly
-  as one mailbox, with an app password, and does not go through Postbox. See "What a
-  no-delete password sees" for what it has to check.
+- The MCP server itself, `postbox-mcp`: `docs/specs/mail-mcp.md` in `kspears/postbox`. It is
+  this feature's first consumer: it speaks IMAP directly as one mailbox, with an app password,
+  and does not go through Postbox's web app. It never sends, so its app password is made
+  without "Can send mail". See "What a no-delete password sees" for what it has to check.
 
 ## Users and flows
 
