@@ -54,7 +54,7 @@ services:
     restart: "no"
 
   redis:
-    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     <<: *hardened
     # Never root, so the entrypoint skips its chown and privilege drop. The image's /data,
     # which seeds a new volume, already belongs to redis.
@@ -83,7 +83,7 @@ services:
         ipv4_address: 10.254.76.53
 
   rspamd:
-    image: rspamd/rspamd:4.3.2@sha256:aa5fb5c7d82a4691799b317f2e1af45aa6aeac3158a3cfc62111c078f61a1c98
+    image: rspamd/rspamd:4.3.3@sha256:03afc1fc363b96d4bfa54dabed7af312428dc1ceaf04761859f07ad047d07581
     <<: *hardened
     depends_on:
       redis:
