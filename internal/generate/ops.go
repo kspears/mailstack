@@ -95,40 +95,32 @@ func (a *Admin) AddMailbox(actor, address, name, password string, adoptExisting 
 	})
 }
 
-func (a *Admin) SetPassword(actor, address, password string) (string, error) {
-	addr, err := validate.Address(address)
-	if err != nil {
-		return "", err
-	}
-	hash, err := hashChecked(password)
-	if err != nil {
-		return "", err
-	}
-	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
-		if !hasMailbox(snap, addr) {
-			return change{}, fmt.Errorf("no mailbox %s", addr)
-		}
-		if err := tx.SetHash(addr, hash); err != nil {
-			return change{}, err
-		}
-		return change{"mailbox.passwd", addr, "changed password for " + addr}, nil
-	})
+// SetPassword is an admin's reset. App passwords outlive it unless revokeAll is set, and
+// the summary says how many were revoked or left.
+func (a *Admin) SetPassword(actor, address, password string, revokeAll bool) (string, error) {
+	summary, _, err := a.setPassword(actor, address, password, revokeAll)
+	return summary, err
 }
 
-// ChangeOwnPassword is an owner's own password change: SetPassword and, with revokeAll,
-// the revocation of every app password of the mailbox, in one change. It returns how many
+// ChangeOwnPassword is an owner's own password change: SetPassword, returning how many
 // app passwords it revoked.
 func (a *Admin) ChangeOwnPassword(actor, address, password string, revokeAll bool) (int, error) {
+	_, revoked, err := a.setPassword(actor, address, password, revokeAll)
+	return revoked, err
+}
+
+// setPassword sets the password and, with revokeAll, revokes every app password of the
+// mailbox, in one change.
+func (a *Admin) setPassword(actor, address, password string, revokeAll bool) (summary string, revoked int, err error) {
 	addr, err := validate.Address(address)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	hash, err := hashChecked(password)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	revoked := 0
-	_, err = a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
+	summary, err = a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
 		if !hasMailbox(snap, addr) {
 			return changes{}, fmt.Errorf("no mailbox %s", addr)
 		}
@@ -137,20 +129,32 @@ func (a *Admin) ChangeOwnPassword(actor, address, password string, revokeAll boo
 		}
 		c := changes{"changed password for " + addr, []logLine{{"mailbox.passwd", addr}}}
 		if !revokeAll {
+			if n := len(appPasswordsOf(snap, addr)); n > 0 {
+				c.summary += "; not revoked: " + countAppPasswords(n)
+			}
 			return c, nil
 		}
 		logs, err := removeAppPasswords(tx, snap, addr)
 		if err != nil {
 			return changes{}, err
 		}
-		revoked = len(logs)
+		if revoked = len(logs); revoked > 0 {
+			c.summary += "; revoked " + countAppPasswords(revoked)
+		}
 		c.log = append(c.log, logs...)
 		return c, nil
 	})
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	return revoked, nil
+	return summary, revoked, nil
+}
+
+func countAppPasswords(n int) string {
+	if n == 1 {
+		return "1 app password"
+	}
+	return fmt.Sprintf("%d app passwords", n)
 }
 
 func (a *Admin) SetMailboxState(actor, address string, state store.State) (string, error) {
@@ -164,6 +168,9 @@ func (a *Admin) SetMailboxState(actor, address string, state store.State) (strin
 	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
 		if !hasMailbox(snap, addr) {
 			return change{}, fmt.Errorf("no mailbox %s", addr)
+		}
+		if by := validate.AliasesTargeting(snap, addr); state == store.Disabled && len(by) > 0 {
+			return change{}, fmt.Errorf("cannot set %s to disabled: alias %s still delivers to it; set it to receive-only to stop sign-ins now, or remove or retarget the alias first", addr, strings.Join(by, ", "))
 		}
 		if err := tx.SetState(addr, state); err != nil {
 			return change{}, err
@@ -193,58 +200,107 @@ func (a *Admin) RemoveMailbox(actor, address string) (string, error) {
 }
 
 func (a *Admin) AddAlias(actor, address string, targets []string) (string, error) {
+	return a.addAlias(actor, address, targets, store.Alias{}, "alias")
+}
+
+// AddGroup creates a distribution group: an alias whose members may send as it only when
+// memberSend is set.
+func (a *Admin) AddGroup(actor, address string, members []string, memberSend bool) (string, error) {
+	return a.addAlias(actor, address, members, store.Alias{Group: true, NoMemberSend: !memberSend}, "group")
+}
+
+// addAlias creates an alias with like's settings; kind is what messages and the log call it.
+func (a *Admin) addAlias(actor, address string, targets []string, like store.Alias, kind string) (string, error) {
 	addr, err := validate.HostedName(address)
 	if err != nil {
 		return "", err
 	}
-	norm, err := aliasTargets(addr, targets)
+	norm, err := aliasTargets(kind, addr, targets)
 	if err != nil {
 		return "", err
 	}
 	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
 		if hasMailbox(snap, addr) {
-			return change{}, fmt.Errorf("%s is already a mailbox, so an alias cannot use that address", addr)
+			return change{}, fmt.Errorf("%s is already a mailbox, so %s cannot use that address", addr, withArticle(kind))
 		}
-		if hasAlias(snap, addr) {
-			return change{}, fmt.Errorf("alias %s already exists", addr)
+		if old, ok := findAlias(snap, addr); ok {
+			return change{}, fmt.Errorf("%s %s already exists", aliasKind(old), addr)
 		}
-		if err := tx.AddAlias(store.Alias{Address: addr, Targets: norm}); err != nil {
+		like.Address, like.Targets = addr, norm
+		if err := tx.AddAlias(like); err != nil {
 			return change{}, err
 		}
 		list := strings.Join(norm, ",")
-		return change{"alias.add", addr + " -> " + list, fmt.Sprintf("added alias %s -> %s", addr, list)}, nil
+		return change{kind + ".add", addr + " -> " + list + sendNote(like), fmt.Sprintf("added %s %s -> %s", kind, addr, list)}, nil
 	})
 }
 
-// SetAliasTargets replaces an alias's targets in one change, so the address
+// SetAliasTargets replaces the targets of an alias or group in one change, so the address
 // never stops existing the way it would across a remove and an add.
 func (a *Admin) SetAliasTargets(actor, address string, targets []string) (string, error) {
+	return a.setAlias(actor, address, targets, func(*store.Alias) {})
+}
+
+// SetGroup replaces a group's members and whether they may send as it, in one change. An
+// ordinary alias becomes a group.
+func (a *Admin) SetGroup(actor, address string, members []string, memberSend bool) (string, error) {
+	return a.setAlias(actor, address, members, func(al *store.Alias) { al.Group, al.NoMemberSend = true, !memberSend })
+}
+
+func (a *Admin) setAlias(actor, address string, targets []string, edit func(*store.Alias)) (string, error) {
 	addr, err := validate.Address(address)
 	if err != nil {
 		return "", err
 	}
-	norm, err := aliasTargets(addr, targets)
-	if err != nil {
-		return "", err
-	}
 	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
-		if !hasAlias(snap, addr) {
+		al, ok := findAlias(snap, addr)
+		if !ok {
 			return change{}, fmt.Errorf("no alias %s", addr)
+		}
+		edit(&al)
+		kind := aliasKind(al)
+		if al.Targets, err = aliasTargets(kind, addr, targets); err != nil {
+			return change{}, err
 		}
 		if err := tx.RemoveAlias(addr); err != nil {
 			return change{}, err
 		}
-		if err := tx.AddAlias(store.Alias{Address: addr, Targets: norm}); err != nil {
+		if err := tx.AddAlias(al); err != nil {
 			return change{}, err
 		}
-		list := strings.Join(norm, ",")
-		return change{"alias.set", addr + " -> " + list, fmt.Sprintf("alias %s now delivers to %s", addr, list)}, nil
+		list := strings.Join(al.Targets, ",")
+		return change{kind + ".set", addr + " -> " + list + sendNote(al), fmt.Sprintf("%s %s now delivers to %s", kind, addr, list)}, nil
 	})
 }
 
-func aliasTargets(alias string, targets []string) ([]string, error) {
+func aliasKind(a store.Alias) string {
+	if a.Group {
+		return "group"
+	}
+	return "alias"
+}
+
+func withArticle(kind string) string {
+	if kind == "alias" {
+		return "an alias"
+	}
+	return "a " + kind
+}
+
+// sendNote is the change log's record of a group's sending setting.
+func sendNote(a store.Alias) string {
+	switch {
+	case !a.Group:
+		return ""
+	case a.NoMemberSend:
+		return " (members cannot send as it)"
+	}
+	return " (members can send as it)"
+}
+
+func aliasTargets(kind, address string, targets []string) ([]string, error) {
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("alias %s needs at least one target", alias)
+		return nil, fmt.Errorf("%s %s needs at least one %s", kind, address, map[string]string{"alias": "target", "group": "member"}[kind])
 	}
 	norm := make([]string, len(targets))
 	var err error
@@ -262,7 +318,8 @@ func (a *Admin) RemoveAlias(actor, address string) (string, error) {
 		return "", err
 	}
 	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
-		if !hasAlias(snap, addr) {
+		al, ok := findAlias(snap, addr)
+		if !ok {
 			return change{}, fmt.Errorf("no alias %s", addr)
 		}
 		if err := refuseIfTargeted(snap, addr); err != nil {
@@ -271,7 +328,8 @@ func (a *Admin) RemoveAlias(actor, address string) (string, error) {
 		if err := tx.RemoveAlias(addr); err != nil {
 			return change{}, err
 		}
-		return change{"alias.remove", addr, "removed alias " + addr}, nil
+		kind := aliasKind(al)
+		return change{kind + ".remove", addr, "removed " + kind + " " + addr}, nil
 	})
 }
 
@@ -351,5 +409,14 @@ func hasMailbox(snap store.Snapshot, address string) bool {
 }
 
 func hasAlias(snap store.Snapshot, address string) bool {
-	return slices.ContainsFunc(snap.Aliases, func(al store.Alias) bool { return al.Address == address })
+	_, ok := findAlias(snap, address)
+	return ok
+}
+
+func findAlias(snap store.Snapshot, address string) (store.Alias, bool) {
+	i := slices.IndexFunc(snap.Aliases, func(al store.Alias) bool { return al.Address == address })
+	if i < 0 {
+		return store.Alias{}, false
+	}
+	return snap.Aliases[i], true
 }

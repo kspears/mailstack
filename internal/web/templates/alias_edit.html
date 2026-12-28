@@ -8,6 +8,7 @@
 <p class="muted">The change takes effect in one step; the alias keeps working throughout.</p>
 <button type="submit">Save targets</button>
 </form>
+<a class="button plain" href="/groups/edit?address={{.Address}}">Make this a group...</a>
 <form method="post" action="/aliases/remove">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{.Address}}">

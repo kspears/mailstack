@@ -269,7 +269,7 @@ func TestGenerationGap(t *testing.T) {
 		return st.ModTime()
 	}
 	first := mtime()
-	if _, err := a.SetPassword("cli:alex", "alice@example.test", "another password here"); err != nil {
+	if _, err := a.SetPassword("cli:alex", "alice@example.test", "another password here", false); err != nil {
 		t.Fatal(err)
 	}
 	if second := mtime(); second.Unix() == first.Unix() {
@@ -301,7 +301,7 @@ func TestPinned(t *testing.T) {
 	if _, _, _, err := a.Pinned(alice, h).AddAppPassword("owner:"+alice, alice, "Phone", false, false); err != nil {
 		t.Fatalf("pinned to the current hash: %v", err)
 	}
-	if _, err := a.SetPassword("cli:alex", alice, "another password here"); err != nil {
+	if _, err := a.SetPassword("cli:alex", alice, "another password here", false); err != nil {
 		t.Fatal(err)
 	}
 	before := capture(t, a)

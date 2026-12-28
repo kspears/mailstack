@@ -300,7 +300,7 @@ func TestChangeLogHasNoSecrets(t *testing.T) {
 	steps := []func() (string, error){
 		func() (string, error) { return a.AddDomain("cli:alex", "example.test") },
 		func() (string, error) { return a.AddMailbox("cli:alex", "alice@example.test", "Alice", pw, false) },
-		func() (string, error) { return a.SetPassword("cli:alex", "alice@example.test", pw+"2") },
+		func() (string, error) { return a.SetPassword("cli:alex", "alice@example.test", pw+"2", false) },
 		func() (string, error) {
 			return a.AddAlias("cli:alex", "info@example.test", []string{"alice@example.test"})
 		},

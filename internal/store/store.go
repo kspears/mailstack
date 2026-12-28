@@ -40,9 +40,14 @@ type Mailbox struct {
 	Name    string
 }
 
+// Alias delivers to its targets. The active mailboxes it reaches may also send as it,
+// unless NoMemberSend is set. Group marks one managed as a distribution group; it changes
+// where the alias is shown, not how it delivers.
 type Alias struct {
-	Address string
-	Targets []string
+	Address      string
+	Targets      []string
+	Group        bool
+	NoMemberSend bool
 }
 
 type Grant struct {
@@ -126,9 +131,13 @@ CREATE TABLE log (
 	subject TEXT NOT NULL
 );`
 
+const groupSchema = `
+ALTER TABLE aliases ADD COLUMN is_group INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE aliases ADD COLUMN no_member_send INTEGER NOT NULL DEFAULT 0;`
+
 // migrations are applied in order; a store's user_version counts how many it has.
 // Append only.
-var migrations = []string{schema, authSchema, appPasswordSchema}
+var migrations = []string{schema, authSchema, appPasswordSchema, groupSchema}
 
 type Store struct{ db *sql.DB }
 
@@ -303,9 +312,9 @@ func snapshot(q querier) (Snapshot, error) {
 		return snap, err
 	}
 	byAlias := map[string]*Alias{}
-	if err := scan(q, "SELECT address FROM aliases ORDER BY address", func(r *sql.Rows) error {
+	if err := scan(q, "SELECT address, is_group, no_member_send FROM aliases ORDER BY address", func(r *sql.Rows) error {
 		var a Alias
-		if err := r.Scan(&a.Address); err != nil {
+		if err := r.Scan(&a.Address, &a.Group, &a.NoMemberSend); err != nil {
 			return err
 		}
 		snap.Aliases = append(snap.Aliases, a)
@@ -422,7 +431,8 @@ func (t *Tx) RemoveMailbox(address string) error {
 }
 
 func (t *Tx) AddAlias(a Alias) error {
-	if _, err := t.tx.Exec("INSERT INTO aliases (address) VALUES (?)", a.Address); err != nil {
+	if _, err := t.tx.Exec("INSERT INTO aliases (address, is_group, no_member_send) VALUES (?, ?, ?)",
+		a.Address, a.Group, a.NoMemberSend); err != nil {
 		return err
 	}
 	for i, target := range a.Targets {

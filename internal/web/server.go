@@ -88,7 +88,7 @@ func New(cfg Config) (http.Handler, error) {
 	if _, err := rand.Read(s.csrfKey); err != nil {
 		return nil, fmt.Errorf("generate CSRF key: %w", err)
 	}
-	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join,
+	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join, "aliasLink": aliasLink,
 		// soft lets a comma-joined target list wrap between addresses instead of inside one.
 		"soft": func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
 		"capitalize": func(s string) string {
@@ -120,11 +120,16 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /mailboxes/remove", s.mailboxRemove)
 	mux.HandleFunc("POST /mailboxes/app-passwords/revoke", s.appPasswordRevoke)
 	mux.HandleFunc("POST /mailboxes/app-passwords/revoke-all", s.appPasswordRevokeAll)
-	mux.HandleFunc("GET /aliases", s.list("aliases", "Aliases", func(snap store.Snapshot) any { return snap.Aliases }))
+	mux.HandleFunc("GET /aliases", s.aliases)
 	mux.HandleFunc("GET /aliases/edit", s.aliasEdit)
 	mux.HandleFunc("POST /aliases/add", s.aliasAdd)
 	mux.HandleFunc("POST /aliases/targets", s.aliasTargets)
 	mux.HandleFunc("POST /aliases/remove", s.aliasRemove)
+	mux.HandleFunc("GET /groups", s.groups)
+	mux.HandleFunc("GET /groups/edit", s.groupEdit)
+	mux.HandleFunc("POST /groups/add", s.groupAdd)
+	mux.HandleFunc("POST /groups/set", s.groupSet)
+	mux.HandleFunc("POST /groups/remove", s.groupRemove)
 	mux.HandleFunc("GET /domains", s.list("domains", "Domains", func(snap store.Snapshot) any { return snap.Domains }))
 	mux.HandleFunc("GET /sendas", s.list("sendas", "Send-as grants", func(snap store.Snapshot) any { return snap }))
 	mux.HandleFunc("POST /sendas/add", s.sendAsAdd)
@@ -356,11 +361,20 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "app passwords", err)
 		return
 	}
+	snap, err := s.admin.Snapshot()
+	if err != nil {
+		s.fail(w, "snapshot", err)
+		return
+	}
 	s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
 		store.Mailbox
 		States       []store.State
 		AppPasswords []store.AppPassword
-	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list})
+		Aliases      []store.Alias
+		CanLock      bool
+		Locked       bool
+	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list, mailboxAliases(snap, m.Address),
+		m.State == store.Active, m.State == store.ReceiveOnly})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
@@ -370,23 +384,25 @@ func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) mailboxAdd(w http.ResponseWriter, r *http.Request) {
-	s.withPassword(w, r, func(actor, pw string) (string, error) {
+	s.withPassword(w, r, "/mailboxes", "", func(actor, pw string) (string, error) {
 		return s.admin.AddMailbox(actor, r.PostFormValue("address"), strings.TrimSpace(r.PostFormValue("name")), pw, false)
 	})
 }
 
 func (s *server) mailboxPassword(w http.ResponseWriter, r *http.Request) {
-	s.withPassword(w, r, func(actor, pw string) (string, error) {
-		return s.admin.SetPassword(actor, r.PostFormValue("address"), pw)
+	addr := r.PostFormValue("address")
+	s.withPassword(w, r, mailboxPage(addr), addr, func(actor, pw string) (string, error) {
+		return s.admin.SetPassword(actor, addr, pw, r.PostFormValue("revoke") != "")
 	})
 }
 
 // withPassword runs a change that sets a password. The typed pair is used unless
 // the form's "generate" button was pressed; a generated password is shown once,
-// in the response to this POST, and is never put in a cookie or a redirect.
-func (s *server) withPassword(w http.ResponseWriter, r *http.Request, op func(actor, pw string) (string, error)) {
+// in the response to this POST, and is never put in a cookie or a redirect. back is the
+// page to return to; reset is the mailbox whose password this replaces, if it does.
+func (s *server) withPassword(w http.ResponseWriter, r *http.Request, back, reset string, op func(actor, pw string) (string, error)) {
 	if r.PostFormValue("generate") == "" {
-		s.do(w, r, "/mailboxes", func(actor string) (string, error) {
+		s.do(w, r, back, func(actor string) (string, error) {
 			pw, err := samePassword(r)
 			if err != nil {
 				return "", err
@@ -398,10 +414,10 @@ func (s *server) withPassword(w http.ResponseWriter, r *http.Request, op func(ac
 	pw := newPassword()
 	summary, err := op(actorOf(r), pw)
 	if err != nil {
-		s.flash(w, r, "/mailboxes", "error: "+err.Error())
+		s.flash(w, r, back, "error: "+err.Error())
 		return
 	}
-	s.render(w, r, "password_once", "mailboxes", "New password", struct{ Summary, Password string }{summary, pw})
+	s.render(w, r, "password_once", "mailboxes", "New password", struct{ Summary, Password, Back, Reset string }{summary, pw, back, reset})
 }
 
 // rand32 returns 160 random bits as text, for cookies that are not sessions.
@@ -414,8 +430,9 @@ func newPassword() string {
 }
 
 func (s *server) mailboxState(w http.ResponseWriter, r *http.Request) {
-	s.do(w, r, "/mailboxes", func(actor string) (string, error) {
-		return s.admin.SetMailboxState(actor, r.PostFormValue("address"), store.State(r.PostFormValue("state")))
+	addr := r.PostFormValue("address")
+	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) {
+		return s.admin.SetMailboxState(actor, addr, store.State(r.PostFormValue("state")))
 	})
 }
 

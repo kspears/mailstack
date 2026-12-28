@@ -313,6 +313,27 @@ func findLoop(list []store.Alias, aliases map[string][]string) error {
 	return nil
 }
 
+// AliasesReaching lists the aliases that deliver to address, directly or through other
+// aliases, in the snapshot's order.
+func AliasesReaching(s store.Snapshot, address string) []store.Alias {
+	reached := map[string]bool{address: true}
+	for grew := true; grew; {
+		grew = false
+		for _, a := range s.Aliases {
+			if !reached[a.Address] && slices.ContainsFunc(a.Targets, func(t string) bool { return reached[t] }) {
+				reached[a.Address], grew = true, true
+			}
+		}
+	}
+	var out []store.Alias
+	for _, a := range s.Aliases {
+		if reached[a.Address] && a.Address != address {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // AliasesTargeting lists aliases that deliver directly to address.
 func AliasesTargeting(s store.Snapshot, address string) []string {
 	var out []string

@@ -1,5 +1,5 @@
 {{define "aliases"}}{{template "head" .}}
-<details class="card add"{{if not .Data}} open{{end}}><summary>Add an alias</summary>
+<details class="card add"{{if not .Data.Total}} open{{end}}><summary>Add an alias</summary>
 <form method="post" action="/aliases/add">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <label for="al-address">Alias address</label>
@@ -9,9 +9,19 @@
 <button type="submit">Add alias</button>
 </form>
 </details>
-{{if .Data}}<div class="scroll"><table class="list">
-<thead><tr><th>Alias</th><th>Delivers to</th></tr></thead>
-<tbody>{{range .Data}}<tr><td><a href="/aliases/edit?address={{.Address}}">{{.Address}}</a></td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
+{{with .Data}}{{if .Total}}<form class="filter" method="get" action="/aliases" role="search">
+<div><label for="f-q">Search</label>
+<input id="f-q" name="q" type="search" value="{{.Query}}" autocapitalize="none" autocomplete="off"></div>
+<div><label for="f-to">Delivers to</label>
+<select id="f-to" name="to"><option value="">Anyone</option>{{$to := .To}}{{range .People}}<option value="{{.}}"{{if eq . $to}} selected{{end}}>{{.}}</option>{{end}}</select></div>
+<div><label for="f-sort">Sort</label>
+<select id="f-sort" name="sort">{{$sort := .Sort}}{{range .Sorts}}<option value="{{.Key}}"{{if eq .Key $sort}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+<button type="submit">Show</button>
+</form>
+{{if .Narrowed}}<p>Showing {{len .Rows}} of {{.Total}}. <a href="/aliases">Show all</a></p>{{end}}{{end}}
+{{if .Rows}}<div class="scroll"><table class="list">
+<thead><tr><th aria-sort="{{.AliasOrder}}"><a href="{{.ByAlias}}">Alias</a></th><th aria-sort="{{.TargetOrder}}"><a href="{{.ByTarget}}">Delivers to</a></th></tr></thead>
+<tbody>{{range .Rows}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a>{{if .Group}} <small class="tag">group</small>{{end}}</td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
 {{end}}</tbody>
-</table></div>{{else}}<p>No aliases.</p>{{end}}
+</table></div>{{else if .Total}}<p>No alias matches.</p>{{else}}<p>No aliases.</p>{{end}}{{end}}
 {{template "foot" .}}{{end}}
