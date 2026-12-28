@@ -114,9 +114,13 @@ func renderAppPasswords(snap store.Snapshot, active map[string]bool) Files {
 }
 
 func senderLogin(snap store.Snapshot, active map[string]bool) []string {
+	// An alias whose members may not send as it is left out, which also stops an alias
+	// that delivers through it from giving them that right.
 	targets := map[string][]string{}
 	for _, a := range snap.Aliases {
-		targets[a.Address] = a.Targets
+		if !a.NoMemberSend {
+			targets[a.Address] = a.Targets
+		}
 	}
 	logins := map[string]map[string]bool{}
 	allow := func(sender, login string) {

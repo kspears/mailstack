@@ -32,6 +32,7 @@ func (u usageError) Error() string { return "usage: mailctl " + string(u) }
 
 const usage = `mailctl mailbox list|add|passwd|state|remove ...
        mailctl alias list|add|set|remove ...
+       mailctl group list|add|set|remove ...
        mailctl sendas list|add|remove ...
        mailctl app-password list|add|revoke ...
        mailctl domain list|add|remove ...
@@ -77,7 +78,7 @@ func (e *env) dispatch(args []string) error {
 	case "apply":
 		return e.apply(rest)
 	}
-	if !slices.Contains([]string{"mailbox", "alias", "sendas", "app-password", "domain", "admin", "log"}, cmd) {
+	if !slices.Contains([]string{"mailbox", "alias", "group", "sendas", "app-password", "domain", "admin", "log"}, cmd) {
 		return usageError(usage)
 	}
 	cfg, err := generate.ConfigFromEnv(e.getenv)
@@ -94,6 +95,8 @@ func (e *env) dispatch(args []string) error {
 		return e.mailbox(admin, rest)
 	case "alias":
 		return e.alias(admin, rest)
+	case "group":
+		return e.group(admin, rest)
 	case "sendas":
 		return e.sendas(admin, rest)
 	case "app-password":
@@ -138,18 +141,20 @@ func (e *env) ok(summary string, err error) error {
 }
 
 func (e *env) mailbox(a *generate.Admin, args []string) error {
-	const u = "mailbox list|add <address> [--name <display name>] [--adopt-existing-mail]|passwd <address>|state <address> active|receive-only|disabled|remove <address>|purge-removed [--dry-run]"
+	const u = "mailbox list|add <address> [--name <display name>] [--adopt-existing-mail]|passwd <address> [--revoke-app-passwords]|state <address> active|receive-only|disabled|remove <address>|purge-removed [--dry-run]"
 	if len(args) == 0 {
 		return usageError(u)
 	}
 	var name string
-	var adopt, dryRun bool
+	var adopt, dryRun, revoke bool
 	fs := flag.NewFlagSet("mailbox", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	switch args[0] {
 	case "add":
 		fs.StringVar(&name, "name", "", "")
 		fs.BoolVar(&adopt, "adopt-existing-mail", false, "")
+	case "passwd":
+		fs.BoolVar(&revoke, "revoke-app-passwords", false, "")
 	case "purge-removed":
 		fs.BoolVar(&dryRun, "dry-run", false, "")
 	}
@@ -176,7 +181,7 @@ func (e *env) mailbox(a *generate.Admin, args []string) error {
 		if err != nil {
 			return err
 		}
-		return e.ok(a.SetPassword(actor, pos[0], pw))
+		return e.ok(a.SetPassword(actor, pos[0], pw, revoke))
 	case args[0] == "state" && len(pos) == 2:
 		state, err := store.ParseState(pos[1])
 		if err != nil {
@@ -214,6 +219,48 @@ func (e *env) alias(a *generate.Admin, args []string) error {
 		return e.ok(a.SetAliasTargets(actor, rest[0], strings.Split(rest[1], ",")))
 	case args[0] == "remove" && len(rest) == 1:
 		return e.ok(a.RemoveAlias(actor, rest[0]))
+	}
+	return usageError(u)
+}
+
+// group manages distribution groups: aliases whose members may send as them only when
+// --members-send is given.
+func (e *env) group(a *generate.Admin, args []string) error {
+	const u = "group list|add <address> <member>[,<member>...] [--members-send]|set <address> <member>[,<member>...] [--members-send]|remove <address>"
+	if len(args) == 0 {
+		return usageError(u)
+	}
+	var send bool
+	fs := flag.NewFlagSet("group", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if args[0] == "add" || args[0] == "set" {
+		fs.BoolVar(&send, "members-send", false, "")
+	}
+	pos, err := parseInterspersed(fs, args[1:])
+	if err != nil {
+		return usageError(u)
+	}
+	actor := e.actor()
+	switch {
+	case args[0] == "list" && len(pos) == 0:
+		return e.list(a, func(w io.Writer, snap store.Snapshot) {
+			for _, al := range snap.Aliases {
+				if !al.Group {
+					continue
+				}
+				note := "members can send as it"
+				if al.NoMemberSend {
+					note = "members cannot send as it"
+				}
+				fmt.Fprintf(w, "%s -> %s\t%s\n", al.Address, strings.Join(al.Targets, ","), note)
+			}
+		})
+	case args[0] == "add" && len(pos) == 2:
+		return e.ok(a.AddGroup(actor, pos[0], strings.Split(pos[1], ","), send))
+	case args[0] == "set" && len(pos) == 2:
+		return e.ok(a.SetGroup(actor, pos[0], strings.Split(pos[1], ","), send))
+	case args[0] == "remove" && len(pos) == 1:
+		return e.ok(a.RemoveAlias(actor, pos[0]))
 	}
 	return usageError(u)
 }

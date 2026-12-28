@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -119,12 +120,38 @@ func TestMigrationFromVersion2AndNewerRefused(t *testing.T) {
 	}
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 3 {
-		t.Errorf("user_version = %d, want 3", v)
+	if v != len(migrations) {
+		t.Errorf("user_version = %d, want %d", v, len(migrations))
 	}
-	s.db.Exec("PRAGMA user_version = 4")
+	s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(migrations)+1))
 	s.Close()
 	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer mailctl") {
-		t.Errorf("opening a version 4 store: %v, want a refusal naming a newer mailctl", err)
+		t.Errorf("opening a store one version ahead: %v, want a refusal naming a newer mailctl", err)
+	}
+}
+
+// Aliases made before groups (schema version 3) stay ordinary aliases whose recipients may
+// send as them.
+func TestMigrationKeepsAliasesAsTheyWere(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{schema, authSchema, appPasswordSchema, "INSERT INTO aliases (address) VALUES ('info@example.test')",
+		"INSERT INTO alias_targets VALUES ('info@example.test', 0, 'a@example.test'), ('info@example.test', 1, 'b@example.test')", "PRAGMA user_version = 3"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snap, err := s.Snapshot()
+	if err != nil || len(snap.Aliases) != 1 || len(snap.Aliases[0].Targets) != 2 || snap.Aliases[0].Group || snap.Aliases[0].NoMemberSend {
+		t.Fatalf("after migrating: %+v, %v", snap.Aliases, err)
 	}
 }

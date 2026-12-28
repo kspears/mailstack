@@ -182,7 +182,7 @@ just check    the CI gate
 of it that ends TLS; it never listens on a public port itself.
 
 The UI covers the routine work: add, disable and remove mailboxes, reset passwords, add
-aliases and change where they deliver, and manage send-as grants. Both password forms offer
+aliases and change where they deliver, manage distribution groups, and manage send-as grants. Both password forms offer
 "Generate a password instead", which sets a random password and shows it once in the
 response; it is never stored in readable form or put in a cookie. Domains are added from the
 command line only.
@@ -210,6 +210,22 @@ connections, queued mail kept) is what ends a submission session sending as it.
 | `MAILCTL_DEV` | unset | `1` serves over plain HTTP for local work: cookies lose `Secure` and the `__Host-` prefix. Refused unless `MAILCTL_LISTEN` is loopback (`127.0.0.1:`, `localhost:`, `[::1]:`) |
 | `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. It must name one address: `serve` refuses a wildcard such as `:8081`. Unset: the API is off |
 | `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes on one line (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
+
+The Aliases page can be searched, narrowed to one recipient and sorted by either column. The view
+is in the query string, so the page still needs no script. A mailbox's own page lists every alias
+and group that delivers to it, directly or through another alias.
+
+A **group** is an alias managed on the Groups page (or with `mailctl group`): its members are
+ticked from a list, and whether they may send as the group is a setting, off for a new group.
+Someone with a send-as grant for the address can send as it either way. An ordinary alias keeps
+letting everyone it delivers to send as it. Anyone can write to a group. An alias can be made
+into a group from its page; nothing about its delivery changes.
+
+A password reset leaves app passwords working unless "Also revoke all app passwords" is ticked
+(`mailctl mailbox passwd <address> --revoke-app-passwords`), and says how many it left. "Lock
+sign-in" sets a mailbox to receive-only: new sign-ins stop, app passwords included, and mail
+keeps arriving. The page also shows the two commands above that end open sessions, since the UI
+cannot run them.
 
 The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
 Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the

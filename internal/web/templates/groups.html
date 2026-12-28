@@ -1,0 +1,42 @@
+{{define "groups"}}{{template "head" .}}
+<p>Mail to a group goes to every member. Anyone, inside or outside, can write to it.</p>
+<details class="card add"{{if not .Data.Groups}} open{{end}}><summary>Add a group</summary>
+<form method="post" action="/groups/add">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="g-address">Group address</label>
+<input id="g-address" name="address" type="email" autocapitalize="none" autocomplete="off" required>
+{{template "group_fields" .Data.Form}}
+<button type="submit">Add group</button>
+</form>
+</details>
+{{if .Data.Groups}}<div class="scroll"><table class="list">
+<thead><tr><th>Group</th><th>Members</th></tr></thead>
+<tbody>{{range .Data.Groups}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a></td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
+{{end}}</tbody>
+</table></div>{{else}}<p>No groups.</p>{{end}}
+{{template "foot" .}}{{end}}
+{{define "group_fields"}}<fieldset><legend>Members</legend>
+{{range .Mailboxes}}<label class="check"><input type="checkbox" name="member" value="{{.Address}}"{{if .Member}} checked{{end}}><span>{{.Address}}{{if .Name}} <small class="muted">{{.Name}}</small>{{end}}</span></label>
+{{else}}<p>No mailboxes yet.</p>
+{{end}}</fieldset>
+<label for="g-others">Other addresses (comma-separated)</label>
+<input id="g-others" name="targets" value="{{.Others}}" autocapitalize="none" autocomplete="off">
+<p class="muted">An alias or an address elsewhere. The outgoing mail service may refuse to pass on mail from outside senders to an address elsewhere, so test one before relying on it.</p>
+<label class="check"><input type="checkbox" name="member_send" value="1"{{if .MemberSend}} checked{{end}}><span>Members can send as the group</span></label>
+<p class="muted">Without this, members reply from their own address. A send-as grant still lets one person send as the group.</p>
+{{end}}
+{{define "group_edit"}}{{template "head" .}}
+{{if not .Data.Group}}<p>This is an ordinary alias. Saving turns it into a group; its address and mail delivery carry on.</p>
+{{end}}{{with .Data.Form}}<form class="card" method="post" action="/groups/set">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{.Address}}">
+{{template "group_fields" .}}
+<button type="submit">{{if $.Data.Group}}Save group{{else}}Make this a group{{end}}</button>
+</form>
+{{if $.Data.Group}}<form method="post" action="/groups/remove">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{.Address}}">
+<button class="danger" type="submit">Remove {{.Address}}</button>
+</form>{{end}}{{end}}
+<a class="button plain" href="/groups">Back to groups</a>
+{{template "foot" .}}{{end}}

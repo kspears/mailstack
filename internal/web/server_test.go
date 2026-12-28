@@ -195,6 +195,7 @@ func TestEveryRouteNeedsASession(t *testing.T) {
 			{"POST", "/mailboxes/app-passwords/revoke"}, {"POST", "/mailboxes/app-passwords/revoke-all"},
 			{"GET", "/aliases"}, {"GET", "/aliases/edit?address=a@example.test"}, {"POST", "/aliases/add"}, {"POST", "/aliases/targets"}, {"POST", "/aliases/remove"},
 			{"POST", "/sendas/add"}, {"POST", "/sendas/remove"},
+			{"GET", "/groups"}, {"GET", "/groups/edit?address=a@example.test"}, {"POST", "/groups/add"}, {"POST", "/groups/set"}, {"POST", "/groups/remove"},
 			{"GET", "/domains"}, {"GET", "/sendas"}, {"GET", "/log"},
 			{"GET", "/account"}, {"POST", "/account/authenticator/new"}, {"GET", "/account/authenticator/qr"}, {"GET", "/handoff"},
 			{"POST", "/signout"}, {"POST", "/account/prove"}, {"POST", "/account/password"}, {"POST", "/account/authenticator"},
@@ -231,7 +232,7 @@ func TestGetNeverMutates(t *testing.T) {
 	u := newUI(t)
 	u.addAlice()
 	before, _ := u.admin.Log()
-	for _, p := range []string{"/mailboxes", "/mailboxes/edit?address=alice@example.test", "/mailboxes/remove?address=alice@example.test", "/mailboxes/add", "/aliases", "/domains", "/sendas", "/log", "/status", "/"} {
+	for _, p := range []string{"/mailboxes", "/mailboxes/edit?address=alice@example.test", "/mailboxes/remove?address=alice@example.test", "/mailboxes/add", "/aliases", "/groups", "/groups/edit?address=a@example.test", "/domains", "/sendas", "/log", "/status", "/"} {
 		u.get(p)
 	}
 	after, _ := u.admin.Log()

@@ -8,9 +8,28 @@
 <input id="p-pw" name="password" type="password" autocomplete="new-password" required>
 <label for="p-pw2">New password again</label>
 <input id="p-pw2" name="password2" type="password" autocomplete="new-password" required>
-<button type="submit">Reset password</button>
+{{with .AppPasswords}}<label class="check"><input type="checkbox" name="revoke" value="1"><span>Also revoke all app passwords ({{len .}})</span></label>
+<p class="muted">Without this they keep working after the reset. If someone else may know the password, revoke them: that person could have made one.</p>
+{{end}}<button type="submit">Reset password</button>
 <button class="plain" type="submit" name="generate" value="1" formnovalidate>Generate a password instead</button>
 </form>
+{{if .CanLock}}<h2>Lock sign-in</h2>
+<form class="card" method="post" action="/mailboxes/state">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{.Address}}">
+<input type="hidden" name="state" value="receive-only">
+<p class="muted">Stops every new sign-in, app passwords included. Mail keeps arriving.</p>
+<button class="danger" type="submit">Lock sign-in</button>
+</form>
+{{else if .Locked}}<h2>Sign-in is locked</h2>
+<form class="card" method="post" action="/mailboxes/state">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{.Address}}">
+<input type="hidden" name="state" value="active">
+<p class="muted">Mail keeps arriving. Unlocking also brings back any app password that has not been revoked.</p>
+<button type="submit">Unlock sign-in</button>
+</form>
+{{end}}{{template "end_sessions" .Address}}
 <h2>Login state</h2>
 <form class="card" method="post" action="/mailboxes/state">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -20,6 +39,12 @@
 <p class="muted">Receive-only delivers mail but cannot log in.</p>
 <button type="submit">Change state</button>
 </form>
+<h2>Aliases and groups</h2>
+{{if .Aliases}}<div class="scroll"><table class="list">
+<thead><tr><th>Address</th><th>Delivers to</th></tr></thead>
+<tbody>{{range .Aliases}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a>{{if .Group}} <small class="tag">group</small>{{end}}</td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
+{{end}}</tbody>
+</table></div>{{else}}<p>No alias or group delivers here.</p>{{end}}
 <h2>App passwords</h2>
 {{if .AppPasswords}}<div class="scroll"><table class="list">
 <thead><tr><th>Name</th><th>Access</th><th>Created</th><th>Created by</th><th></th></tr></thead>
@@ -40,3 +65,10 @@
 {{end}}
 <a class="button plain" href="/mailboxes">Back to mailboxes</a>
 {{template "foot" .}}{{end}}
+{{define "end_sessions"}}<h2>End open sessions</h2>
+<div class="card">
+<p>A reset or a lock stops new sign-ins only. A phone or mail app that is already connected stays connected. To cut it off, run these on the server, in the compose project directory:</p>
+<pre><code>docker compose exec dovecot doveadm kick {{.}}
+docker compose restart postfix</code></pre>
+<p>The restart interrupts sending for everyone for a few seconds. Queued mail is kept.</p>
+</div>{{end}}
