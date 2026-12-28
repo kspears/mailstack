@@ -440,6 +440,22 @@ func TestSecurityHeadersAndReadOnlyPages(t *testing.T) {
 	}
 }
 
+func TestIcon(t *testing.T) {
+	b := newUI(t).browser() // signed out, as the sign-in page is
+	page := b.get("/signin")
+	if !strings.Contains(page.header.Get("Content-Security-Policy"), "img-src 'self'") {
+		t.Error("the sign-in page may not load its icon")
+	}
+	for path, kind := range map[string]string{"/static/icon.svg": "image/svg+xml", "/static/apple-touch-icon.png": "image/png"} {
+		if !strings.Contains(page.body, `href="`+path+`"`) {
+			t.Errorf("the sign-in page does not link %s", path)
+		}
+		if r := b.get(path); r.code != http.StatusOK || r.header.Get("Content-Type") != kind {
+			t.Errorf("%s: %d %s", path, r.code, r.header.Get("Content-Type"))
+		}
+	}
+}
+
 func TestBodyLimit(t *testing.T) {
 	u := newUI(t)
 	form := url.Values{"csrf": {u.token()}, "name": {strings.Repeat("x", maxBody+1)}}

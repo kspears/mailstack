@@ -37,11 +37,10 @@ var staticFS embed.FS
 const (
 	maxBody     = 64 << 10
 	flashCookie = "flash"
-	csp         = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	// Every page has the icon, so every page may load an image from here.
+	csp = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 	// Only the pages that offer a passkey carry a script, and only from here.
 	cspScript = csp + "; script-src 'self'; connect-src 'self'"
-	// Only the pages that show an authenticator QR code carry an image.
-	cspImage = csp + "; img-src 'self'"
 )
 
 // Config wires the server. Logf receives one line per request plus the reason
