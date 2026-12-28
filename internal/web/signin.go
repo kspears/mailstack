@@ -85,8 +85,6 @@ func cspFor(path string) string {
 	switch path {
 	case "/signin", "/account":
 		return cspScript
-	case "/enrol", "/account/authenticator/new":
-		return cspImage
 	}
 	return csp
 }
