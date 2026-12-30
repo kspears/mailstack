@@ -138,7 +138,7 @@ ALTER TABLE aliases ADD COLUMN no_member_send INTEGER NOT NULL DEFAULT 0;`
 
 // migrations are applied in order; a store's user_version counts how many it has.
 // Append only.
-var migrations = []string{schema, authSchema, appPasswordSchema, groupSchema, triageSchema, triageRunSchema}
+var migrations = []string{schema, authSchema, appPasswordSchema, groupSchema, triageSchema, triageRunSchema, instructionsSchema}
 
 type Store struct{ db *sql.DB }
 

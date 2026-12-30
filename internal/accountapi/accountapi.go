@@ -1,8 +1,8 @@
 // Package accountapi is the account API: what a mailbox owner may do to their own
 // account, given its password. Postbox is the only client. It is served on its own
 // listener, apart from the admin UI, and every call carries a shared key and the
-// mailbox's account password. The triage calls, for postbox-mcp, carry a key of their
-// own and no password (triage.go).
+// mailbox's account password. postbox-mcp's triage calls carry a key of their own and
+// no password (triage.go).
 package accountapi
 
 import (
@@ -136,6 +136,8 @@ func New(cfg Config) (http.Handler, error) {
 		// Without the triage key no run can happen, so there is no switch to offer.
 		s.routes["/v1/triage/status"] = s.ownTriage
 		s.routes["/v1/triage/set"] = s.setOwnTriage
+		s.routes["/v1/triage/instructions"] = s.saveInstructions
+		s.routes["/v1/triage/discard"] = s.discardSuggestion
 	}
 	return s, nil
 }
@@ -151,6 +153,8 @@ type request struct {
 	NewPassword        string `json:"new_password"`
 	RevokeAppPasswords bool   `json:"revoke_app_passwords"`
 	On                 *bool  `json:"on"`
+	Text               string `json:"text"`
+	Version            int    `json:"version"`
 }
 
 // owner is a caller whose password checked out: the canonical address and the hash it
@@ -319,7 +323,11 @@ func (s *server) mapError(err error) error {
 		return apiError{http.StatusConflict, "name_taken"}
 	case errors.Is(err, generate.ErrLimitReached):
 		return apiError{http.StatusConflict, "limit_reached"}
-	case errors.Is(err, generate.ErrNoAppPassword):
+	case errors.Is(err, generate.ErrInstructionsChanged):
+		return apiError{http.StatusConflict, "changed"}
+	case errors.Is(err, generate.ErrInstructionsTooLong):
+		return apiError{http.StatusBadRequest, "text_too_long"}
+	case errors.Is(err, generate.ErrNoAppPassword), errors.Is(err, generate.ErrNoMailbox):
 		return errNotFound
 	case errors.Is(err, validate.ErrPasswordTooShort):
 		return apiError{http.StatusBadRequest, "password_too_short"}

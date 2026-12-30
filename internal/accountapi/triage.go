@@ -9,11 +9,14 @@ import (
 
 	"github.com/kspears/mailstack/internal/generate"
 	"github.com/kspears/mailstack/internal/store"
+	"github.com/kspears/mailstack/internal/validate"
 )
 
-// The triage calls are postbox-mcp's (docs/specs/mailbox-cleanup.md in kspears/postbox). Nobody is
-// signed in when a daily run starts, so they carry the triage key alone. That key therefore opens
-// every mailbox whose triage is on, to read, move and delete mail but not to send, and no other.
+// Triage has calls of two kinds (docs/specs/mailbox-cleanup.md in kspears/postbox). The owner's, in
+// server.routes, carry the shared key and the mailbox's password. postbox-mcp's, here, carry the
+// triage key alone, because nobody is signed in when a daily run starts. That key therefore opens
+// every mailbox whose triage is on, to read, move and delete mail but not to send, and no other. It
+// also reads any active mailbox's instructions and suggests new ones, but replaces none.
 
 // triageActor is who the change log says made a run's app password.
 const triageActor = "triage"
@@ -24,6 +27,11 @@ type triageRequest struct {
 	Moved   int       `json:"moved"`
 	Kept    int       `json:"kept"`
 	Problem string    `json:"problem"`
+
+	Text       string     `json:"text"`
+	Changed    time.Time  `json:"changed"`
+	Suggestion string     `json:"suggestion"`
+	Suggested  *time.Time `json:"suggested"`
 }
 
 // triageItem is one mailbox whose triage is on. Requested and LastRun are absent for never.
@@ -39,6 +47,10 @@ func (s *server) serveTriage(w http.ResponseWriter, r *http.Request) int {
 		"/v1/triage/list":     s.triageList,
 		"/v1/triage/password": s.triagePassword,
 		"/v1/triage/report":   s.triageReport,
+
+		"/v1/triage/instructions/read":    s.readInstructions,
+		"/v1/triage/instructions/suggest": s.suggestInstructions,
+		"/v1/triage/instructions/copy":    s.copyInstructions,
 	}[r.URL.Path]
 	if !ok {
 		return reply(w, nil, errNotFound)
@@ -70,8 +82,19 @@ type runItem struct {
 	Problem string    `json:"problem"`
 }
 
-// ownTriage and setOwnTriage are an owner's calls, with the shared key and the mailbox's own
-// password. The newest run is given also when triage is off.
+type instructionsItem struct {
+	Version   int        `json:"version"`
+	Text      string     `json:"text"`
+	Changed   *time.Time `json:"changed,omitempty"`
+	ChangedBy string     `json:"changed_by,omitempty"`
+}
+
+type suggestionItem struct {
+	Text string    `json:"text"`
+	Time time.Time `json:"time"`
+}
+
+// ownTriage gives the newest run also when triage is off.
 func (s *server) ownTriage(o owner, _ request) (any, error) {
 	snap, err := s.admin.Snapshot()
 	if err != nil {
@@ -81,9 +104,19 @@ func (s *server) ownTriage(o owner, _ request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	in, err := s.admin.Instructions(o.address)
+	if err != nil {
+		return nil, err
+	}
 	var out struct {
-		On      bool     `json:"on"`
-		LastRun *runItem `json:"last_run,omitempty"`
+		On           bool             `json:"on"`
+		LastRun      *runItem         `json:"last_run,omitempty"`
+		Instructions instructionsItem `json:"instructions"`
+		Suggestion   *suggestionItem  `json:"suggestion,omitempty"`
+	}
+	out.Instructions = instructionsItem{in.Version, in.Text, optional(in.Changed), in.ChangedBy}
+	if !in.Suggested.IsZero() {
+		out.Suggestion = &suggestionItem{in.Suggestion, in.Suggested}
 	}
 	_, out.On = snap.TriageOf(o.address)
 	if len(runs) > 0 {
@@ -108,16 +141,94 @@ func (s *server) setOwnTriage(o owner, req request) (any, error) {
 	return struct{}{}, nil
 }
 
+func (s *server) saveInstructions(o owner, req request) (any, error) {
+	_, err := s.changer(o).SaveInstructions(actor(o), o.address, req.Text, req.Version)
+	return struct{}{}, err
+}
+
+func (s *server) discardSuggestion(o owner, req request) (any, error) {
+	_, err := s.changer(o).DiscardSuggestion(actor(o), o.address, req.Version)
+	return struct{}{}, err
+}
+
+// activeMailbox refuses an address the triage key has no business with.
+func (s *server) activeMailbox(address string) (string, error) {
+	snap, err := s.admin.Snapshot()
+	if err != nil {
+		return "", err
+	}
+	addr, err := validate.Address(address)
+	if err != nil {
+		return "", errNotFound
+	}
+	if _, ok := generate.ActiveMailbox(snap, addr); !ok {
+		return "", errNotFound
+	}
+	return addr, nil
+}
+
+// readInstructions says when a suggestion was made and never what it says: a message may have
+// prompted it, so only a person reads it.
+func (s *server) readInstructions(req triageRequest) (any, error) {
+	addr, err := s.activeMailbox(req.Address)
+	if err != nil {
+		return nil, err
+	}
+	in, err := s.admin.Instructions(addr)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		Known     bool       `json:"known"`
+		Text      string     `json:"text"`
+		Changed   *time.Time `json:"changed,omitempty"`
+		Suggested *time.Time `json:"suggested,omitempty"`
+	}{in.Version > 0, in.Text, optional(in.Changed), optional(in.Suggested)}, nil
+}
+
+func (s *server) suggestInstructions(req triageRequest) (any, error) {
+	addr, err := s.activeMailbox(req.Address)
+	if err != nil {
+		return nil, err
+	}
+	return struct{}{}, s.admin.SuggestInstructions(triageActor, addr, req.Text)
+}
+
+// copyInstructions takes the text the mailbox held, which its owner had put in force there. A
+// time that could not be read back would fail every page that shows it.
+func (s *server) copyInstructions(req triageRequest) (any, error) {
+	addr, err := s.activeMailbox(req.Address)
+	if err != nil {
+		return nil, err
+	}
+	sane := func(t time.Time) bool { return t.Year() >= 2000 && !t.After(s.now().Add(maxReportSkew)) }
+	in := store.Instructions{Text: req.Text, Changed: req.Changed, ChangedBy: "owner:" + addr, Suggestion: req.Suggestion}
+	if req.Suggested != nil {
+		in.Suggested = *req.Suggested
+	}
+	switch {
+	case req.Changed.IsZero() && req.Text == "":
+		in.ChangedBy = ""
+	case !sane(req.Changed):
+		return nil, errBadRequest
+	}
+	if req.Suggested != nil && !sane(in.Suggested) || req.Suggested == nil && req.Suggestion != "" {
+		return nil, errBadRequest
+	}
+	return struct{}{}, s.admin.CopyInstructions(triageActor, addr, in)
+}
+
+func optional(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 func (s *server) triageList(triageRequest) (any, error) {
 	list, err := s.admin.TriageToRun()
 	if err != nil {
 		return nil, err
-	}
-	optional := func(t time.Time) *time.Time {
-		if t.IsZero() {
-			return nil
-		}
-		return &t
 	}
 	items := make([]triageItem, len(list))
 	for i, t := range list {

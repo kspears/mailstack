@@ -124,6 +124,8 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /mailboxes/triage/on", s.triage(s.admin.StartTriage))
 	mux.HandleFunc("POST /mailboxes/triage/off", s.triage(s.admin.StopTriage))
 	mux.HandleFunc("POST /mailboxes/triage/run", s.triage(s.admin.RequestTriage))
+	mux.HandleFunc("POST /mailboxes/triage/instructions", s.triageInstructions)
+	mux.HandleFunc("POST /mailboxes/triage/discard", s.triageDiscard)
 	mux.HandleFunc("GET /aliases", s.aliases)
 	mux.HandleFunc("GET /aliases/edit", s.aliasEdit)
 	mux.HandleFunc("POST /aliases/add", s.aliasAdd)
@@ -334,8 +336,8 @@ func (s *server) list(name, title string, pick func(store.Snapshot) any) http.Ha
 }
 
 // find answers the request itself (500 or 404) and reports false unless pick's
-// rows hold the one whose address is the ?address= query parameter.
-func find[T any](s *server, w http.ResponseWriter, r *http.Request, pick func(store.Snapshot) []T, address func(T) string) (T, bool) {
+// rows hold the one whose address is want.
+func find[T any](s *server, w http.ResponseWriter, r *http.Request, want string, pick func(store.Snapshot) []T, address func(T) string) (T, bool) {
 	var zero T
 	snap, err := s.admin.Snapshot()
 	if err != nil {
@@ -343,7 +345,7 @@ func find[T any](s *server, w http.ResponseWriter, r *http.Request, pick func(st
 		return zero, false
 	}
 	rows := pick(snap)
-	i := slices.IndexFunc(rows, func(row T) bool { return address(row) == r.URL.Query().Get("address") })
+	i := slices.IndexFunc(rows, func(row T) bool { return address(row) == want })
 	if i < 0 {
 		http.NotFound(w, r)
 		return zero, false
@@ -352,11 +354,17 @@ func find[T any](s *server, w http.ResponseWriter, r *http.Request, pick func(st
 }
 
 func (s *server) mailbox(w http.ResponseWriter, r *http.Request) (store.Mailbox, bool) {
-	return find(s, w, r, func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
+	return find(s, w, r, r.URL.Query().Get("address"), func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
 }
 
 func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.mailbox(w, r)
+	s.showMailbox(w, r, r.URL.Query().Get("address"), nil, "")
+}
+
+// showMailbox shows a mailbox's page: edit, when given, changes the triage section, and line is
+// shown at the top.
+func (s *server) showMailbox(w http.ResponseWriter, r *http.Request, address string, edit func(*triageView), line string) {
+	m, ok := find(s, w, r, address, func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
 	if !ok {
 		return
 	}
@@ -372,10 +380,13 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	triage, err := s.triageView(snap, m.Address)
 	if err != nil {
-		s.fail(w, "triage runs", err)
+		s.fail(w, "triage", err)
 		return
 	}
-	s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
+	if edit != nil {
+		edit(&triage)
+	}
+	s.renderPage(w, r, "mailbox_edit", page{Title: m.Address, Nav: "mailboxes", Flash: line, IsErr: line != "", Data: struct {
 		store.Mailbox
 		States       []store.State
 		AppPasswords []store.AppPassword
@@ -384,7 +395,7 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		Locked       bool
 		Triage       triageView
 	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list, mailboxAliases(snap, m.Address),
-		m.State == store.Active, m.State == store.ReceiveOnly, triage})
+		m.State == store.Active, m.State == store.ReceiveOnly, triage}})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
@@ -474,7 +485,7 @@ func samePassword(r *http.Request) (string, error) {
 }
 
 func (s *server) aliasEdit(w http.ResponseWriter, r *http.Request) {
-	a, ok := find(s, w, r, func(snap store.Snapshot) []store.Alias { return snap.Aliases }, func(a store.Alias) string { return a.Address })
+	a, ok := find(s, w, r, r.URL.Query().Get("address"), func(snap store.Snapshot) []store.Alias { return snap.Aliases }, func(a store.Alias) string { return a.Address })
 	if ok {
 		s.render(w, r, "alias_edit", "aliases", a.Address, a)
 	}

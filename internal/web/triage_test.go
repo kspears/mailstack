@@ -69,3 +69,56 @@ func TestTriageSection(t *testing.T) {
 		t.Errorf("last log entry = %+v", last)
 	}
 }
+
+func TestTriageInstructions(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test"
+	var err error
+	if u.h, err = New(Config{Admin: u.admin, Auth: u.auth, AdminHost: adminHost, Triage: true, Logf: t.Logf}); err != nil {
+		t.Fatal(err)
+	}
+	form := func(version, text string) url.Values {
+		return url.Values{"address": {alice}, "version": {version}, "text": {text}}
+	}
+	if body := u.get(page).body; !strings.Contains(body, "None saved yet") || !strings.Contains(body, "Keep mail from people") {
+		t.Errorf("none saved:\n%s", body)
+	}
+	r := u.post("/mailboxes/triage/instructions", form("0", "- <b>Receipts</b> to Receipts\r\n- Ads to Trash\r\n"))
+	wantFlash(t, r, "ok: saved the cleanup instructions of "+alice)
+	if !strings.Contains(r.body, "- &lt;b&gt;Receipts&lt;/b&gt; to Receipts\n- Ads to Trash</textarea>") || !strings.Contains(r.body, "by "+adminEmail) {
+		t.Errorf("saved:\n%s", r.body)
+	}
+	// A save based on what was there before is refused, and what was typed is not lost.
+	refused := func(version, text string) resp {
+		t.Helper()
+		f := form(version, text)
+		f.Set("csrf", u.token())
+		return u.do("POST", "/mailboxes/triage/instructions", f, nil)
+	}
+	r = refused("0", "my long text")
+	if !strings.Contains(r.body, "error: the instructions changed meanwhile") || !strings.Contains(r.body, "my long text</textarea>") || !strings.Contains(r.body, `name="version" value="1"`) || !strings.Contains(r.body, "- Ads to Trash</pre>") {
+		t.Errorf("stale save:\n%s", r.body)
+	}
+	r = refused("1", strings.Repeat("x", 5001))
+	if !strings.Contains(r.body, "error: instructions can be at most 5000 characters") {
+		t.Errorf("too long:\n%s", r.body)
+	}
+
+	if err := u.admin.SuggestInstructions("triage", alice, "- Donations to Giving"); err != nil {
+		t.Fatal(err)
+	}
+	if body := u.get(page).body; !strings.Contains(body, "- Donations to Giving</textarea>") || !strings.Contains(body, "- Ads to Trash</textarea>") {
+		t.Errorf("suggestion:\n%s", body)
+	}
+	if r = u.post("/mailboxes/triage/discard", form("2", "")); strings.Contains(r.body, "Donations") {
+		t.Errorf("discarded:\n%s", r.body)
+	}
+	if err := u.admin.SuggestInstructions("triage", alice, "- Donations to Giving"); err != nil {
+		t.Fatal(err)
+	}
+	r = u.post("/mailboxes/triage/instructions", form("4", "- Donations to Giving"))
+	if !strings.Contains(r.body, "- Donations to Giving</textarea>") || strings.Contains(r.body, "Claude suggests") {
+		t.Errorf("accepted:\n%s", r.body)
+	}
+}
