@@ -145,7 +145,13 @@ changes no account. Rolling back works as for 0.8.0, so take a backup first.
 ## Cleanup instructions in the store (mailctl 0.10.0)
 
 mailctl 0.10.0 moves the store to schema version 7, which adds each mailbox's cleanup instructions.
-Rolling back works as for 0.8.0, so take a backup first; instructions saved since are lost. Until a
-postbox-mcp that reads them there is running, the instructions box in the admin UI changes nothing, so
-upgrade both together. That postbox-mcp copies the instructions a mailbox already had, unless some
-were saved in the admin UI first.
+Rolling back works as for 0.8.0, so take a backup first; instructions saved since are lost.
+
+Upgrade mailctl first, then Postbox and postbox-mcp straight after. Until a postbox-mcp that reads them
+there is running, the instructions box in the admin UI changes nothing. An older mailctl under a newer
+postbox-mcp is safe: instructions stay in the mailbox, put in force by a flag.
+
+That postbox-mcp copies the instructions a mailbox already had, unless some were saved in the admin UI
+or in Postbox first. For a mailbox whose triage is on it does so at its start. For one whose triage is
+off, have its owner's Claude call `get_instructions` once, or the page says that nothing is saved and
+the first save takes the old text's place (which stays in the mailbox, unused).

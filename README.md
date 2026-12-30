@@ -378,16 +378,18 @@ signed in when a daily run starts:
 - `/v1/triage/report` (`address`, `time`, `moved`, `kept`, `problem`) records a run. `problem` is
   empty or one of a fixed list, and `time` within the last 30 days; anything else is refused.
 - `/v1/triage/instructions/read` (`address`) answers `known` (false until anything was saved), the
-  `text` in force, `changed`, `changed_by`, and `suggested`, when a waiting suggestion was made but never its text.
+  `text` in force, `changed`, `changed_by`, and `suggested`: when a waiting suggestion was made, never
+  its text.
   `/suggest` (`address`, `text`) leaves a suggestion for a person to accept. `/copy` (`address`, `text`,
   `changed`, `suggestion`, `suggested`) takes over what the mailbox held before the store did, and does
-  nothing once `known`. They work for any active mailbox, whether its triage is on or not.
+  nothing once `known`; `changed_by` then reads `mailbox:<address>`. They work for any active mailbox, whether its triage is on or not.
 
 Whoever holds the triage key can therefore read, move and delete mail in every mailbox whose
 triage is on, from anywhere IMAP is reachable. It opens no other mailbox and cannot send. It also
 reads every active mailbox's instructions, but replaces none that a person saved. If it
 leaks: replace the key, run `mailctl triage off` for each mailbox `mailctl triage list` shows, and
-end open connections with `doveadm kick`. Each password made is in the change log.
+end open connections with `doveadm kick`. Also read the instructions and suggestions on the mailbox
+pages: it can suggest for any mailbox, and fill in instructions that were empty from the start. Each password made is in the change log.
 
 The API has no TLS and no authentication beyond the keys and the mailbox password, so it
 must listen on a network only Postbox and postbox-mcp can reach: not the proxy's, and never a published

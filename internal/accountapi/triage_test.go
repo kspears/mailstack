@@ -200,7 +200,7 @@ func TestTriageInstructions(t *testing.T) {
 	}
 	ok("copy", mcp("copy", copied))
 	has("after the copy", a.as("/v1/triage/status", alice, pw, nil),
-		`"instructions":{"version":1,"text":"- Ads to Trash","changed":"2026-12-30T18:42:00Z","changed_by":"owner:alice@example.test"}`,
+		`"instructions":{"version":1,"text":"- Ads to Trash","changed":"2026-12-30T18:42:00Z","changed_by":"mailbox:alice@example.test"}`,
 		`"suggestion":{"text":"- Giving","time":"2026-12-30T18:52:06Z"}`)
 	// The suggestion's text never reaches Claude.
 	if r := mcp("read", map[string]any{"address": alice}); strings.Contains(r.raw, "Giving") || !strings.Contains(r.raw, `"suggested":"2026-12-30T18:52:06Z"`) {

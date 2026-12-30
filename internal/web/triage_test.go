@@ -121,4 +121,24 @@ func TestTriageInstructions(t *testing.T) {
 	if !strings.Contains(r.body, "- Donations to Giving</textarea>") || strings.Contains(r.body, "Claude suggests") {
 		t.Errorf("accepted:\n%s", r.body)
 	}
+	// Sent twice, as by a double click, it is saved once and not refused.
+	r = u.post("/mailboxes/triage/instructions", form("4", "- Donations to Giving"))
+	wantFlash(t, r, "ok: saved the cleanup instructions of "+alice)
+	if in, _ := u.admin.Instructions(alice); in.Version != 5 {
+		t.Errorf("version %d after a double click", in.Version)
+	}
+	// What cannot be seen is not kept, but for what emoji need.
+	r = u.post("/mailboxes/triage/instructions", form("5", "a\u200bb\u202ec \U0001F468\u200d\U0001F469"))
+	if in, _ := u.admin.Instructions(alice); in.Text != "abc \U0001F468\u200d\U0001F469" {
+		t.Errorf("saved %q", in.Text)
+	}
+	if r = u.post("/mailboxes/triage/instructions", form("6", "")); strings.Contains(r.body, "Keep mail from people") || !strings.Contains(r.body, "They are empty") {
+		t.Errorf("emptied:\n%s", r.body)
+	}
+	if u.h, err = New(Config{Admin: u.admin, Auth: u.auth, AdminHost: adminHost, Logf: t.Logf}); err != nil {
+		t.Fatal(err)
+	}
+	if body := u.get(page).body; strings.Contains(body, "Cleanup instructions") {
+		t.Error("the editor shows where nothing reads the text")
+	}
 }

@@ -66,15 +66,15 @@
 <p class="muted">Off. It starts with mail from the day before you turn it on.</p>
 <button type="submit">Turn on</button>
 </form>
-{{end}}<h3>Cleanup instructions</h3>
-{{with .Instructions}}{{if not .Changed.IsZero}}<p class="muted">Last changed {{stamp .Changed}} by {{.ChangedBy}}.</p>
-{{else}}<p class="muted">None saved yet, so a run would do nothing. This is a text to start from.</p>
-{{end}}{{end}}<form method="post" action="/mailboxes/triage/instructions">
+{{end}}{{if .Offered}}<h3>Cleanup instructions</h3>
+{{if .Instructions.Changed.IsZero}}<p class="muted">None saved yet, so a run would do nothing. This is a text to start from.</p>
+{{else}}<p class="muted">Last changed {{stamp .Instructions.Changed}} by {{.Author}}.{{if not .Instructions.Text}} They are empty, so a run does nothing.{{end}}</p>
+{{end}}<form method="post" action="/mailboxes/triage/instructions">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <input type="hidden" name="version" value="{{.Instructions.Version}}">
 <label for="instructions">What Claude should do with this person's new mail</label>
-<textarea id="instructions" name="text" rows="10" maxlength="{{.MaxLength}}">
+<textarea id="instructions" name="text" rows="10">
 {{.Box}}</textarea>
 <p class="muted">Used from the next run. The owner can change it in Postbox. To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.</p>
 <button type="submit">Save instructions</button>
@@ -88,7 +88,7 @@
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <input type="hidden" name="version" value="{{.Version}}">
 <label for="suggestion">Suggested instructions</label>
-<textarea id="suggestion" name="text" rows="10" maxlength="{{$.Data.Triage.MaxLength}}">
+<textarea id="suggestion" name="text" rows="10">
 {{.Suggestion}}</textarea>
 <button type="submit">Use these instead</button>
 </form>
@@ -98,7 +98,7 @@
 <input type="hidden" name="version" value="{{.Version}}">
 <button class="plain" type="submit">Discard suggestion</button>
 </form>
-{{end}}{{end}}{{with .Runs}}<h3>Recent runs</h3>
+{{end}}{{end}}{{end}}{{with .Runs}}<h3>Recent runs</h3>
 <div class="scroll"><table class="list">
 <thead><tr><th>Run</th><th>Mail</th><th>Result</th></tr></thead>
 <tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{.Moved}} moved, {{.Kept}} left in the Inbox</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>

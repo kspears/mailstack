@@ -15,6 +15,10 @@ import (
 // MaxInstructions is how many characters a mailbox's instructions may have.
 const MaxInstructions = 5000
 
+// CopiedFrom and the mailbox's address stand in ChangedBy for text taken over from the mailbox: who
+// wrote it there is not known.
+const CopiedFrom = "mailbox:"
+
 var (
 	// ErrInstructionsChanged is wrapped when a save or a discard was based on an older version.
 	ErrInstructionsChanged = errors.New("the instructions changed meanwhile")
@@ -37,6 +41,9 @@ func (a *Admin) SaveInstructions(actor, address, text string, version int) (stri
 		return "", err
 	}
 	return "saved the cleanup instructions of " + address, a.editInstructions(actor, "triage.instructions", address, func(in *store.Instructions) error {
+		if in.Text == text && in.ChangedBy == actor && in.Suggested.IsZero() {
+			return errNothingToDo // the form was sent twice
+		}
 		if in.Version != version {
 			return ErrInstructionsChanged
 		}
@@ -78,19 +85,16 @@ func (a *Admin) CopyInstructions(actor, address string, from store.Instructions)
 	if from.Suggestion, err = cleanInstructions(from.Suggestion); err != nil {
 		return err
 	}
-	err = a.editInstructions(actor, "triage.copy", address, func(in *store.Instructions) error {
+	return a.editInstructions(actor, "triage.copy", address, func(in *store.Instructions) error {
 		if in.Version != 0 {
 			return errNothingToDo
 		}
 		*in = from
 		return nil
 	})
-	if errors.Is(err, errNothingToDo) {
-		return nil
-	}
-	return err
 }
 
+// errNothingToDo ends an edit that is to change nothing, successfully.
 var errNothingToDo = errors.New("nothing to do")
 
 // editInstructions changes a mailbox's instructions. They are in no generated file, so no
@@ -119,7 +123,9 @@ func (a *Admin) editInstructions(actor, action, address string, edit func(*store
 	if err != nil {
 		return err
 	}
-	if err := edit(&in); err != nil {
+	if err := edit(&in); errors.Is(err, errNothingToDo) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	in.Version++
@@ -132,14 +138,15 @@ func (a *Admin) editInstructions(actor, action, address string, edit func(*store
 	return tx.Commit()
 }
 
-// cleanInstructions gives text one kind of line end and drops control characters.
+// cleanInstructions gives text one kind of line end and drops control characters and invisible ones,
+// which could make it read otherwise than it is. The joiner stays: many emoji need it.
 func cleanInstructions(text string) (string, error) {
 	if !utf8.ValidString(text) {
 		text = strings.ToValidUTF8(text, "\uFFFD")
 	}
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	text = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.Is(unicode.Cf, r) && r != '\u200d' {
 			return -1
 		}
 		return r

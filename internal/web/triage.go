@@ -17,9 +17,9 @@ type triageView struct {
 	On, Offered, Waiting bool
 	Runs                 []triageRun
 	Instructions         store.Instructions
+	Author               string // who last changed them, for people
 	Box                  string // what the instructions box starts with
 	Refused              bool   // Box is what a refused save held, not what is saved
-	MaxLength            int
 }
 
 // starterInstructions fills the box of a mailbox with none. They name no folder: a run files only
@@ -36,15 +36,21 @@ type triageRun struct {
 }
 
 func (s *server) triageView(snap store.Snapshot, address string) (triageView, error) {
-	v := triageView{Offered: s.cfg.Triage, MaxLength: generate.MaxInstructions}
+	v := triageView{Offered: s.cfg.Triage}
 	v.Triage, v.On = snap.TriageOf(address)
 	v.Waiting = v.Requested.After(v.Report.Time)
 	var err error
 	if v.Instructions, err = s.admin.Instructions(address); err != nil {
 		return v, err
 	}
+	switch v.Author = v.Instructions.ChangedBy; v.Author {
+	case "owner:" + address:
+		v.Author = "the owner"
+	case generate.CopiedFrom + address:
+		v.Author = "the message that held them in the mailbox"
+	}
 	v.Box = v.Instructions.Text
-	if v.Box == "" {
+	if v.Instructions.Changed.IsZero() {
 		v.Box = starterInstructions
 	}
 	runs, err := s.admin.TriageRuns(address)

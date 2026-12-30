@@ -203,7 +203,7 @@ func (s *server) copyInstructions(req triageRequest) (any, error) {
 		return nil, err
 	}
 	sane := func(t time.Time) bool { return t.Year() >= 2000 && !t.After(s.now().Add(maxReportSkew)) }
-	in := store.Instructions{Text: req.Text, Changed: req.Changed, ChangedBy: "owner:" + addr, Suggestion: req.Suggestion}
+	in := store.Instructions{Text: req.Text, Changed: req.Changed, ChangedBy: generate.CopiedFrom + addr, Suggestion: req.Suggestion}
 	if req.Suggested != nil {
 		in.Suggested = *req.Suggested
 	}
