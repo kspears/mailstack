@@ -382,7 +382,8 @@ signed in when a daily run starts:
   its text.
   `/suggest` (`address`, `text`) leaves a suggestion for a person to accept. `/copy` (`address`, `text`,
   `changed`, `suggestion`, `suggested`) takes over what the mailbox held before the store did, and does
-  nothing once `known`; `changed_by` then reads `mailbox:<address>`. They work for any active mailbox, whether its triage is on or not.
+  nothing once `known`; `changed_by` then reads `mailbox:<address>`. They work for any active mailbox, whether its triage is on or not, and answer
+  `409 not_enabled` for any other.
 
 Whoever holds the triage key can therefore read, move and delete mail in every mailbox whose
 triage is on, from anywhere IMAP is reachable. It opens no other mailbox and cannot send. It also

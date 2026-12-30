@@ -227,8 +227,8 @@ func TestTriageInstructions(t *testing.T) {
 
 	// Not for another mailbox, one that cannot sign in, or the wrong key.
 	has("bob's", a.as("/v1/triage/status", bob, pw, nil), `"instructions":{"version":0,"text":""}`)
-	wantError(t, "disabled", mcp("read", map[string]any{"address": "carol@example.test"}), http.StatusNotFound, "not_found")
-	wantError(t, "no mailbox", mcp("suggest", map[string]any{"address": "nobody@example.test", "text": "x"}), http.StatusNotFound, "not_found")
+	wantError(t, "disabled", mcp("read", map[string]any{"address": "carol@example.test"}), http.StatusConflict, "not_enabled")
+	wantError(t, "no mailbox", mcp("suggest", map[string]any{"address": "nobody@example.test", "text": "x"}), http.StatusConflict, "not_enabled")
 	wantError(t, "read, owner's key", a.as("/v1/triage/instructions/read", alice, pw, nil), http.StatusNotFound, "not_found")
 	wantError(t, "save, wrong password", a.as("/v1/triage/instructions", alice, "not the password", map[string]any{"version": 5}), http.StatusForbidden, "wrong_password")
 	entries, err := a.admin.Log()

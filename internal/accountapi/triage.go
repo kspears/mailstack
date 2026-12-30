@@ -68,7 +68,7 @@ func (s *server) serveTriage(w http.ResponseWriter, r *http.Request) int {
 	body, err := h(req)
 	switch {
 	case errors.Is(err, store.ErrTriageOff):
-		err = apiError{http.StatusConflict, "not_enabled"}
+		err = errNotEnabled
 	case errors.Is(err, generate.ErrTooManyIssued):
 		err = apiError{http.StatusTooManyRequests, "too_many_issued"}
 	}
@@ -151,7 +151,8 @@ func (s *server) discardSuggestion(o owner, req request) (any, error) {
 	return struct{}{}, err
 }
 
-// activeMailbox refuses an address the triage key has no business with.
+// activeMailbox refuses an address the triage key has no business with. The answer is not not_found:
+// that is an older mailctl's for these paths, on which postbox-mcp turns to the mailbox itself.
 func (s *server) activeMailbox(address string) (string, error) {
 	snap, err := s.admin.Snapshot()
 	if err != nil {
@@ -159,10 +160,10 @@ func (s *server) activeMailbox(address string) (string, error) {
 	}
 	addr, err := validate.Address(address)
 	if err != nil {
-		return "", errNotFound
+		return "", errNotEnabled
 	}
 	if _, ok := generate.ActiveMailbox(snap, addr); !ok {
-		return "", errNotFound
+		return "", errNotEnabled
 	}
 	return addr, nil
 }

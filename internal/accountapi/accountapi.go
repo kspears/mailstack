@@ -173,6 +173,7 @@ var (
 	errWrong        = apiError{http.StatusForbidden, "wrong_password"}
 	errBlocked      = apiError{http.StatusTooManyRequests, "too_many_attempts"}
 	errNotFound     = apiError{http.StatusNotFound, "not_found"}
+	errNotEnabled   = apiError{http.StatusConflict, "not_enabled"}
 	errUnavailable  = apiError{http.StatusServiceUnavailable, "unavailable"}
 	errInternal     = apiError{http.StatusInternalServerError, "internal"}
 	errUnauthorized = apiError{http.StatusUnauthorized, "unauthorized"}

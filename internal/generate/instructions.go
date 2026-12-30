@@ -139,14 +139,15 @@ func (a *Admin) editInstructions(actor, action, address string, edit func(*store
 }
 
 // cleanInstructions gives text one kind of line end and drops control characters and invisible ones,
-// which could make it read otherwise than it is. The joiner stays: many emoji need it.
+// which could make it read otherwise than it is. The joiner and
+// the emoji selector stay: many emoji need them.
 func cleanInstructions(text string) (string, error) {
 	if !utf8.ValidString(text) {
 		text = strings.ToValidUTF8(text, "\uFFFD")
 	}
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	text = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.Is(unicode.Cf, r) && r != '\u200d' {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) && r != '\u200d' && r != '\ufe0f' {
 			return -1
 		}
 		return r
