@@ -44,18 +44,14 @@ func (a *Admin) AddAppPassword(actor, address, name string, canSend, canDelete b
 			return change{}, fmt.Errorf("no mailbox %s", addr)
 		}
 		mine := appPasswordsOf(snap, addr)
-		if slices.ContainsFunc(mine, func(p store.AppPassword) bool { return store.NameKey(p.Name) == store.NameKey(name) }) {
+		if nameTaken(mine, name) {
 			return change{}, kindError{ErrNameTaken, fmt.Sprintf("%s already has an app password named %q", addr, name)}
 		}
-		if len(mine) >= store.MaxAppPasswords {
-			return change{}, kindError{ErrLimitReached, fmt.Sprintf("%s already has %d app passwords; revoke one first", addr, store.MaxAppPasswords)}
-		}
-		slot := 1
-		for slices.ContainsFunc(mine, func(p store.AppPassword) bool { return p.Slot == slot }) {
-			slot++
+		if appPasswordsHeld(snap, addr) >= store.MaxAppPasswords {
+			return change{}, limitReached(addr)
 		}
 		p := store.AppPassword{
-			ID: store.NewAppPasswordID(), Mailbox: addr, Slot: slot, Name: name,
+			ID: store.NewAppPasswordID(), Mailbox: addr, Slot: freeSlot(mine), Name: name,
 			Hash: store.HashAppPassword(secret), CanSend: canSend, CanDelete: canDelete,
 			Created: a.cfg.Now(), CreatedBy: actor,
 		}
@@ -90,17 +86,27 @@ func (a *Admin) revoke(actor, address string, match func(store.AppPassword) bool
 	if err != nil {
 		return "", err
 	}
-	return a.change(actor, func(tx *store.Tx, snap store.Snapshot) (change, error) {
+	return a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
 		mine := appPasswordsOf(snap, addr)
 		i := slices.IndexFunc(mine, match)
 		if i < 0 {
-			return change{}, kindError{ErrNoAppPassword, missing(addr)}
+			return changes{}, kindError{ErrNoAppPassword, missing(addr)}
 		}
 		p := mine[i]
 		if err := tx.RemoveAppPassword(p.ID); err != nil {
-			return change{}, err
+			return changes{}, err
 		}
-		return change{"apppassword.revoke", addr + " " + p.Name, fmt.Sprintf("revoked app password %q of %s", p.Name, addr)}, nil
+		c := changes{fmt.Sprintf("revoked app password %q of %s", p.Name, addr), []logLine{{"apppassword.revoke", addr + " " + p.Name}}}
+		if t, on := snap.TriageOf(addr); on && t.PasswordID == p.ID {
+			// Left on, triage would only ask for another.
+			off, err := stopTriage(tx, snap, addr)
+			if err != nil {
+				return changes{}, err
+			}
+			c.summary += "; daily triage is now off"
+			c.log = append(c.log, off...)
+		}
+		return c, nil
 	})
 }
 
@@ -115,22 +121,24 @@ func (a *Admin) RevokeAllAppPasswords(actor, address string) (string, error) {
 		if !hasMailbox(snap, addr) {
 			return changes{}, fmt.Errorf("no mailbox %s", addr)
 		}
-		logs, err := removeAppPasswords(tx, snap, addr)
-		return changes{fmt.Sprintf("revoked %d app passwords of %s", len(logs), addr), logs}, err
+		n, logs, err := removeAppPasswords(tx, snap, addr)
+		return changes{fmt.Sprintf("revoked %d app passwords of %s", n, addr), logs}, err
 	})
 }
 
-// removeAppPasswords removes every app password of addr and returns one change-log
-// entry for each.
-func removeAppPasswords(tx *store.Tx, snap store.Snapshot, addr string) ([]logLine, error) {
+// removeAppPasswords removes every app password of addr, and switches off its triage, which
+// would otherwise ask for a new one. It returns how many it removed and the change-log entries.
+func removeAppPasswords(tx *store.Tx, snap store.Snapshot, addr string) (int, []logLine, error) {
 	var logs []logLine
 	for _, p := range appPasswordsOf(snap, addr) {
 		if err := tx.RemoveAppPassword(p.ID); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		logs = append(logs, logLine{"apppassword.revoke", addr + " " + p.Name})
 	}
-	return logs, nil
+	n := len(logs)
+	off, err := stopTriage(tx, snap, addr)
+	return n, append(logs, off...), err
 }
 
 // AppPasswords lists a mailbox's app passwords, newest first.

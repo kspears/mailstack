@@ -70,6 +70,7 @@ type Snapshot struct {
 	Aliases      []Alias
 	Grants       []Grant
 	AppPasswords []AppPassword
+	Triage       []Triage
 }
 
 // HoldsAccounts reports whether the snapshot has any domain, mailbox or alias.
@@ -137,7 +138,7 @@ ALTER TABLE aliases ADD COLUMN no_member_send INTEGER NOT NULL DEFAULT 0;`
 
 // migrations are applied in order; a store's user_version counts how many it has.
 // Append only.
-var migrations = []string{schema, authSchema, appPasswordSchema, groupSchema}
+var migrations = []string{schema, authSchema, appPasswordSchema, groupSchema, triageSchema}
 
 type Store struct{ db *sql.DB }
 
@@ -345,8 +346,11 @@ func snapshot(q querier) (Snapshot, error) {
 	}); err != nil {
 		return snap, err
 	}
-	apps, err := appPasswords(q)
-	snap.AppPasswords = apps
+	var err error
+	if snap.AppPasswords, err = appPasswords(q); err != nil {
+		return snap, err
+	}
+	snap.Triage, err = triages(q)
 	return snap, err
 }
 
@@ -386,10 +390,10 @@ func (t *Tx) Rollback() {
 
 func (t *Tx) Snapshot() (Snapshot, error) { return snapshot(t.tx) }
 
-// Clear deletes every domain, mailbox, alias, send-as grant and app password. The change
-// log stays.
+// Clear deletes every domain, mailbox, alias, send-as grant and app password, and switches
+// triage off everywhere. The change log stays.
 func (t *Tx) Clear() error {
-	for _, table := range []string{"app_passwords", "sendas", "alias_targets", "aliases", "mailboxes", "domains"} {
+	for _, table := range []string{"triage", "app_passwords", "sendas", "alias_targets", "aliases", "mailboxes", "domains"} {
 		if _, err := t.tx.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
@@ -424,7 +428,7 @@ func (t *Tx) SetState(address string, state State) error {
 	return err
 }
 
-// RemoveMailbox also removes the mailbox's send-as grants and app passwords.
+// RemoveMailbox also removes the mailbox's send-as grants, app passwords and triage.
 func (t *Tx) RemoveMailbox(address string) error {
 	_, err := t.tx.Exec("DELETE FROM mailboxes WHERE address = ?", address)
 	return err

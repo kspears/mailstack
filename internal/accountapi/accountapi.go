@@ -1,7 +1,8 @@
 // Package accountapi is the account API: what a mailbox owner may do to their own
 // account, given its password. Postbox is the only client. It is served on its own
 // listener, apart from the admin UI, and every call carries a shared key and the
-// mailbox's account password.
+// mailbox's account password. The triage calls, for postbox-mcp, carry a key of their
+// own and no password (triage.go).
 package accountapi
 
 import (
@@ -43,23 +44,24 @@ const (
 
 // ReadKey reads the shared key file: the base64 text of at least 32 random bytes on one
 // line, surrounding whitespace ignored. It returns that text, which is what clients send.
-func ReadKey(path string) (string, error) {
+// variable is the setting that named the file, for the error.
+func ReadKey(variable, path string) (string, error) {
 	if path == "" {
-		return "", errors.New("MAILCTL_API_KEY_FILE is not set; it is the file holding the account API's shared key (openssl rand -base64 32)")
+		return "", fmt.Errorf("%s is not set; it is a file holding a shared key of the account API (openssl rand -base64 32)", variable)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("MAILCTL_API_KEY_FILE: %w", err)
+		return "", fmt.Errorf("%s: %w", variable, err)
 	}
 	key := strings.TrimSpace(string(b))
 	if strings.ContainsFunc(key, unicode.IsSpace) {
 		// The decoder skips line breaks, but a header cannot carry them, so a wrapped key
 		// would start fine and refuse every call.
-		return "", fmt.Errorf("MAILCTL_API_KEY_FILE %s must hold the key on one line, as openssl rand -base64 32 prints it", path)
+		return "", fmt.Errorf("%s %s must hold the key on one line, as openssl rand -base64 32 prints it", variable, path)
 	}
 	raw, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(raw) < minKey {
-		return "", fmt.Errorf("MAILCTL_API_KEY_FILE %s must hold the base64 text of at least %d random bytes, as openssl rand -base64 32 prints", path, minKey)
+		return "", fmt.Errorf("%s %s must hold the base64 text of at least %d random bytes, as openssl rand -base64 32 prints", variable, path, minKey)
 	}
 	return key, nil
 }
@@ -68,18 +70,22 @@ func ReadKey(path string) (string, error) {
 type Config struct {
 	Admin *generate.Admin
 	Key   string // as ReadKey returns it
-	Now   func() time.Time
-	Logf  func(format string, args ...any)
+	// TriageKey is the key the triage calls carry, unlike Key; "" leaves them out.
+	TriageKey string
+	Now       func() time.Time
+	Logf      func(format string, args ...any)
 }
 
 type server struct {
 	admin   *generate.Admin
 	keyHash [sha256.Size]byte
-	now     func() time.Time
-	logf    func(format string, args ...any)
-	timeout time.Duration
-	fake    string // checked against for an address that is not an active mailbox
-	routes  map[string]handler
+	// triageHash is nil without a triage key.
+	triageHash *[sha256.Size]byte
+	now        func() time.Time
+	logf       func(format string, args ...any)
+	timeout    time.Duration
+	fake       string // checked against for an address that is not an active mailbox
+	routes     map[string]handler
 
 	// mu covers checking an address's block, verifying its password and recording the
 	// result, so parallel guesses cannot slip past the limit, and bcrypt runs one at a time.
@@ -104,6 +110,9 @@ func New(cfg Config) (http.Handler, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	if cfg.TriageKey == cfg.Key {
+		return nil, errors.New("the account API's two keys must differ: each opens calls the other must not")
+	}
 	fake, err := store.HashPassword(rand.Text())
 	if err != nil {
 		return nil, err
@@ -112,6 +121,10 @@ func New(cfg Config) (http.Handler, error) {
 		admin: cfg.Admin, keyHash: sha256.Sum256([]byte(cfg.Key)), now: cfg.Now,
 		logf: auth.SingleLine(cfg.Logf), timeout: cfg.Admin.Config().Timeout, fake: fake,
 		failures: map[string]*failures{},
+	}
+	if cfg.TriageKey != "" {
+		h := sha256.Sum256([]byte(cfg.TriageKey))
+		s.triageHash = &h
 	}
 	s.routes = map[string]handler{
 		"/v1/app-passwords/list":   s.list,
@@ -167,6 +180,9 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) int {
 	// The key is checked before anything else, and before the body is read.
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	got := sha256.Sum256([]byte(token))
+	if ok && s.triageHash != nil && subtle.ConstantTimeCompare(got[:], s.triageHash[:]) == 1 {
+		return s.serveTriage(w, r)
+	}
 	if !ok || subtle.ConstantTimeCompare(got[:], s.keyHash[:]) != 1 {
 		return reply(w, nil, errUnauthorized)
 	}

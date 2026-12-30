@@ -46,6 +46,7 @@ wait
 step "generate throwaway TLS, mail-encryption, rspamd controller and account API keys"
 mkdir -p "$KEYS/tls" "$KEYS/mail_crypt" "$KEYS/rspamd" "$KEYS/account-api"
 openssl rand -base64 32 >"$KEYS/account-api/key"
+openssl rand -base64 32 >"$KEYS/account-api/triage-key"
 # The controller password is shared by rspamd (config include), dovecot (`mailctl learn`) and the
 # probe (which reads /stat). It lives only in this throwaway directory.
 CONTROLLER_PASSWORD=$(openssl rand -hex 16)
@@ -420,6 +421,22 @@ expect_ok mailctl mailbox state "$API_USER" active
 sleep 1
 probe login-ok "$API_USER" "$secret"
 probe login-ok "$API_USER" "$sends"
+
+step "account API: triage is given a password that can move mail and not send, only while it is on"
+api_error 404 not_found /v1/triage/list "$(body "$API_USER" "$PASSWORD")"
+api_error 404 not_found /v1/app-passwords/list "{\"address\":\"$API_USER\"}" triage
+api_error 409 not_enabled /v1/triage/password "{\"address\":\"$API_USER\"}" triage
+expect_ok mailctl triage on "$API_USER"
+triage=$(probe api 200 /v1/triage/password "{\"address\":\"$API_USER\"}" triage | field secret)
+sleep 1
+probe smtp-refused "$API_USER" "$triage"
+tidy="triage-$(openssl rand -hex 3)"
+probe deliver "$API_USER" "$tidy" "to be moved"
+probe fetch "$API_USER" "$triage" "$tidy" "to be moved"
+probe move "$API_USER" "$triage" "$tidy" INBOX Junk
+expect_ok mailctl triage off "$API_USER"
+sleep 1
+probe login-fails "$API_USER" "$triage"
 
 step "account API: revoke takes effect for new logins, on IMAP and SMTP"
 [ "$(probe api 200 /v1/app-passwords/revoke "$(body "$API_USER" "$PASSWORD" "\"id\":\"$id\"")")" = "{}" ] || { echo "FAIL: revoke"; exit 1; }

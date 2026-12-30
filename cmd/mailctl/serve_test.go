@@ -81,7 +81,7 @@ func TestServeNeedsAPIKey(t *testing.T) {
 			t.Errorf("listen %q: error %v, want it refused", listen, err)
 		}
 	}
-	key, err := accountapi.ReadKey(write("good", "  "+base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"))
+	key, err := accountapi.ReadKey("MAILCTL_API_KEY_FILE", write("good", "  "+base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"))
 	if err != nil || key != base64.StdEncoding.EncodeToString(make([]byte, 32)) {
 		t.Errorf("a good key file: %q, %v", key, err)
 	}

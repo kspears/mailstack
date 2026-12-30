@@ -458,10 +458,13 @@ UNVERIFIED_TLS.verify_mode = ssl.CERT_NONE
 
 
 def api_post(url, body, auth="key"):
-    """POST a JSON body; auth is "key" (the shared key), "wrong" (a random one) or "none"."""
+    """POST a JSON body; auth is "key" (the shared key), "triage" (the triage key), "wrong" (a random one) or "none"."""
     headers = {"Content-Type": "application/json"}
     if auth == "key":
         with open("/account-api-key") as f:
+            headers["Authorization"] = "Bearer " + f.read().strip()
+    elif auth == "triage":
+        with open("/triage-api-key") as f:
             headers["Authorization"] = "Bearer " + f.read().strip()
     elif auth == "wrong":
         headers["Authorization"] = "Bearer " + base64.b64encode(os.urandom(32)).decode()

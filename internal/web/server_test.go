@@ -193,6 +193,7 @@ func TestEveryRouteNeedsASession(t *testing.T) {
 			{"GET", "/"}, {"GET", "/status"}, {"GET", "/mailboxes"}, {"GET", "/mailboxes/edit?address=a@example.test"}, {"GET", "/mailboxes/remove?address=a@example.test"},
 			{"POST", "/mailboxes/add"}, {"POST", "/mailboxes/password"}, {"POST", "/mailboxes/state"}, {"POST", "/mailboxes/remove"},
 			{"POST", "/mailboxes/app-passwords/revoke"}, {"POST", "/mailboxes/app-passwords/revoke-all"},
+			{"POST", "/mailboxes/triage/on"}, {"POST", "/mailboxes/triage/off"}, {"POST", "/mailboxes/triage/run"},
 			{"GET", "/aliases"}, {"GET", "/aliases/edit?address=a@example.test"}, {"POST", "/aliases/add"}, {"POST", "/aliases/targets"}, {"POST", "/aliases/remove"},
 			{"POST", "/sendas/add"}, {"POST", "/sendas/remove"},
 			{"GET", "/groups"}, {"GET", "/groups/edit?address=a@example.test"}, {"POST", "/groups/add"}, {"POST", "/groups/set"}, {"POST", "/groups/remove"},
