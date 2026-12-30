@@ -2,9 +2,11 @@ package accountapi
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kspears/mailstack/internal/generate"
 	"github.com/kspears/mailstack/internal/store"
@@ -24,8 +26,9 @@ func TestTriageCalls(t *testing.T) {
 	if _, err := New(Config{Admin: a.admin, Key: key, TriageKey: key}); err == nil {
 		t.Error("one key for both was accepted")
 	}
+	now := time.Date(2026, 12, 30, 14, 5, 0, 0, time.UTC)
 	var err error
-	if a.h, err = New(Config{Admin: a.admin, Key: key, TriageKey: triageKey}); err != nil {
+	if a.h, err = New(Config{Admin: a.admin, Key: key, TriageKey: triageKey, Now: func() time.Time { return now }}); err != nil {
 		t.Fatal(err)
 	}
 	// Each key opens its own calls only.
@@ -61,6 +64,12 @@ func TestTriageCalls(t *testing.T) {
 			}
 		}
 		wantError(t, "report with "+field, call("/v1/triage/report", m), http.StatusBadRequest, "bad_request")
+	}
+	// The last two are stored in UTC as the years 10000 and -1, which cannot be read back.
+	for _, at := range []string{"2026-12-30T14:10:01Z", "2026-11-30T14:04:59Z", "9999-12-31T23:59:59-23:59", "0000-01-01T00:00:00+23:59"} {
+		m := maps.Clone(good)
+		m["time"] = at
+		wantError(t, "report at "+at, call("/v1/triage/report", m), http.StatusBadRequest, "bad_request")
 	}
 	if r := call("/v1/triage/list", map[string]any{}); !strings.Contains(r.raw, `"last_run":"2026-12-30T14:00:05Z"`) {
 		t.Errorf("list after a report: %s", r.raw)

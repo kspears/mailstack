@@ -57,6 +57,9 @@ func TestTriageSection(t *testing.T) {
 		t.Error("no way to switch it off")
 	}
 	wantFlash(t, u.post("/mailboxes/triage/off", form()), "ok: daily triage is off for "+alice)
+	if body := u.get(page).body; !strings.Contains(body, "Recent runs") || strings.Contains(body, "/triage/on") {
+		t.Errorf("switched off with nothing to run it:\n%s", body)
+	}
 	u.h = h
 	if body := u.get(page).body; !strings.Contains(body, "Recent runs") || !strings.Contains(body, `action="/mailboxes/triage/on"`) {
 		t.Errorf("switched off, the runs are gone:\n%s", body)

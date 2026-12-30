@@ -140,4 +140,4 @@ first. The triage calls stay off until `MAILCTL_TRIAGE_KEY_FILE` is set.
 ## Triage history (mailctl 0.9.0)
 
 mailctl 0.9.0 moves the store to schema version 6, which adds the list of daily triage runs and
-changes no account. Rolling back works as for 0.8.0: with the `store.db` from before the upgrade.
+changes no account. Rolling back works as for 0.8.0, so take a backup first.
