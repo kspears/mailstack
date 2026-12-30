@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kspears/mailstack/internal/store"
 )
@@ -40,8 +41,15 @@ func TestTriageSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := u.get(page).body
-	if !strings.Contains(body, "7 moved, 2 left in the Inbox.") || !strings.Contains(body, "The mailbox is full") || strings.Contains(body, "waiting to start") {
+	if !strings.Contains(body, "<td>7 moved, 2 left in the Inbox</td><td class=\"wrap bad\">The mailbox is full") || strings.Contains(body, "No run yet.") || strings.Contains(body, "waiting to start") {
 		t.Errorf("after a run:\n%s", body)
+	}
+	if err := u.admin.ReportTriage(alice, store.TriageReport{Time: at.Add(time.Hour), Moved: 1}); err != nil {
+		t.Fatal(err)
+	}
+	body = u.get(page).body
+	if done, full := strings.Index(body, `<td class="wrap">Done</td>`), strings.Index(body, "The mailbox is full"); done < 0 || done > full {
+		t.Errorf("a clean run is not listed first:\n%s", body)
 	}
 	// Still on when nothing runs it any more: the way to switch it off stays.
 	u.h = plain
@@ -49,6 +57,10 @@ func TestTriageSection(t *testing.T) {
 		t.Error("no way to switch it off")
 	}
 	wantFlash(t, u.post("/mailboxes/triage/off", form()), "ok: daily triage is off for "+alice)
+	u.h = h
+	if body := u.get(page).body; !strings.Contains(body, "Recent runs") || !strings.Contains(body, `action="/mailboxes/triage/on"`) {
+		t.Errorf("switched off, the runs are gone:\n%s", body)
+	}
 	entries, _ := u.admin.Log()
 	if last := entries[len(entries)-1]; last.Actor != adminEmail || last.Action != "triage.off" {
 		t.Errorf("last log entry = %+v", last)

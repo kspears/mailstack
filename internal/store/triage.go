@@ -22,6 +22,22 @@ CREATE TABLE triage (
 	problem     TEXT NOT NULL DEFAULT ''
 );`
 
+// triageRunSchema keeps past runs apart from the switch, so they outlive switching it off. The
+// last run reported before it existed becomes the first.
+const triageRunSchema = `
+CREATE TABLE triage_runs (
+	mailbox TEXT NOT NULL REFERENCES mailboxes(address) ON DELETE CASCADE,
+	time    TEXT NOT NULL,
+	moved   INTEGER NOT NULL,
+	kept    INTEGER NOT NULL,
+	problem TEXT NOT NULL,
+	PRIMARY KEY (mailbox, time)
+);
+INSERT INTO triage_runs SELECT mailbox, reported, moved, kept, problem FROM triage WHERE reported != '';`
+
+// TriageRunsKept is how many of a mailbox's runs are kept, the newest: two weeks of daily ones.
+const TriageRunsKept = 14
+
 // Triage is a mailbox whose daily triage is on; a mailbox without one has it off.
 type Triage struct {
 	Mailbox string
@@ -36,7 +52,7 @@ type Triage struct {
 	Report    TriageReport
 }
 
-// TriageReport is how a mailbox's last run went. It never holds anything from a message.
+// TriageReport is how a run went. It never holds anything from a message.
 type TriageReport struct {
 	Time    time.Time // when the run started; zero before the first
 	Moved   int
@@ -132,9 +148,44 @@ func (s *Store) RequestTriage(mailbox, by string, at time.Time) error {
 }
 
 // ReportTriage records how a run went. It is not in the change log: it changes no setting.
+// postbox-mcp sends a report again when it saw no answer, so the same run may come twice.
 func (s *Store) ReportTriage(mailbox string, r TriageReport) error {
-	return onlyOne(s.db.Exec("UPDATE triage SET reported = ?, moved = ?, kept = ?, problem = ? WHERE mailbox = ?",
-		r.Time.UTC().Format(time.RFC3339), r.Moved, r.Kept, r.Problem, mailbox))
+	tx, err := s.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	at := r.Time.UTC().Format(time.RFC3339)
+	if err := onlyOne(tx.tx.Exec("UPDATE triage SET reported = ?, moved = ?, kept = ?, problem = ? WHERE mailbox = ?",
+		at, r.Moved, r.Kept, r.Problem, mailbox)); err != nil {
+		return err
+	}
+	if _, err := tx.tx.Exec("INSERT OR REPLACE INTO triage_runs (mailbox, time, moved, kept, problem) VALUES (?, ?, ?, ?, ?)",
+		mailbox, at, r.Moved, r.Kept, r.Problem); err != nil {
+		return err
+	}
+	if _, err := tx.tx.Exec(`DELETE FROM triage_runs WHERE mailbox = ?1 AND time NOT IN
+		(SELECT time FROM triage_runs WHERE mailbox = ?1 ORDER BY time DESC LIMIT ?2)`, mailbox, TriageRunsKept); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// TriageRuns returns the runs kept for a mailbox, newest first, also when its triage is off.
+func (s *Store) TriageRuns(mailbox string) ([]TriageReport, error) {
+	var out []TriageReport
+	err := scan(s.db, "SELECT time, moved, kept, problem FROM triage_runs WHERE mailbox = ? ORDER BY time DESC", func(rows *sql.Rows) error {
+		var r TriageReport
+		var at string
+		if err := rows.Scan(&at, &r.Moved, &r.Kept, &r.Problem); err != nil {
+			return err
+		}
+		var err error
+		r.Time, err = time.Parse(time.RFC3339, at)
+		out = append(out, r)
+		return err
+	}, mailbox)
+	return out, err
 }
 
 func onlyOne(res sql.Result, err error) error {

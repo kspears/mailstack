@@ -235,8 +235,8 @@ account API, or with `mailctl app-password add`; the UI cannot create one and ne
 "Daily triage" on the mailbox page (or `mailctl triage on|off|run <address>`) lets postbox-mcp go
 through the mailbox's new mail each day by the owner's saved instructions
 (`docs/specs/mailbox-cleanup.md` in kspears/postbox). The page offers it when
-`MAILCTL_TRIAGE_KEY_FILE` is set, and shows when it last ran, how many messages moved and any
-problem, never a sender or subject. While it is on it holds one of the ten app passwords, named
+`MAILCTL_TRIAGE_KEY_FILE` is set, and lists the last 14 runs: when, how many messages moved
+and stayed, and any problem, never a sender or subject. The list stays when triage is switched off. While it is on it holds one of the ten app passwords, named
 "Daily triage", which can delete and not send. Revoking that app password, or all of them,
 switches it off.
 

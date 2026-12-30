@@ -11,15 +11,23 @@ import (
 type triageView struct {
 	store.Triage
 	On, Offered, Waiting bool
-	Problem              string
+	Runs                 []triageRun
 }
 
-func (s *server) triageView(snap store.Snapshot, address string) triageView {
+type triageRun struct {
+	store.TriageReport
+	Problem string // what an admin is told, or ""
+}
+
+func (s *server) triageView(snap store.Snapshot, address string) (triageView, error) {
 	v := triageView{Offered: s.cfg.Triage}
 	v.Triage, v.On = snap.TriageOf(address)
 	v.Waiting = v.Requested.After(v.Report.Time)
-	v.Problem = store.TriageProblems[v.Report.Problem]
-	return v
+	runs, err := s.admin.TriageRuns(address)
+	for _, r := range runs {
+		v.Runs = append(v.Runs, triageRun{r, store.TriageProblems[r.Problem]})
+	}
+	return v, err
 }
 
 // triage runs one of the switch's operations and returns to the mailbox's page.
