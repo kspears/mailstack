@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// One text per mailbox, kept when triage is switched off. suggested is ” when no suggestion waits.
+// One text per mailbox, kept when triage is switched off. suggested is empty when no suggestion waits.
 const instructionsSchema = `
 CREATE TABLE triage_instructions (
 	mailbox    TEXT PRIMARY KEY REFERENCES mailboxes(address) ON DELETE CASCADE,
