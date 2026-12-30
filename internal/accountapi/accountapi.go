@@ -132,6 +132,11 @@ func New(cfg Config) (http.Handler, error) {
 		"/v1/app-passwords/revoke": s.revoke,
 		"/v1/password/change":      s.change,
 	}
+	if s.triageHash != nil {
+		// Without the triage key no run can happen, so there is no switch to offer.
+		s.routes["/v1/triage/status"] = s.ownTriage
+		s.routes["/v1/triage/set"] = s.setOwnTriage
+	}
 	return s, nil
 }
 
@@ -145,6 +150,7 @@ type request struct {
 	ID                 string `json:"id"`
 	NewPassword        string `json:"new_password"`
 	RevokeAppPasswords bool   `json:"revoke_app_passwords"`
+	On                 *bool  `json:"on"`
 }
 
 // owner is a caller whose password checked out: the canonical address and the hash it

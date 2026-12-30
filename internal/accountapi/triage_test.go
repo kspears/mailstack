@@ -82,3 +82,78 @@ func TestTriageCalls(t *testing.T) {
 		t.Errorf("stored %+v", got)
 	}
 }
+
+func TestOwnersTriageSwitch(t *testing.T) {
+	a := newAPI(t, generate.Config{})
+	on, off := map[string]any{"on": true}, map[string]any{"on": false}
+	wantError(t, "status without a triage key", a.as("/v1/triage/status", alice, pw, nil), http.StatusNotFound, "not_found")
+	wantError(t, "set without a triage key", a.as("/v1/triage/set", alice, pw, on), http.StatusNotFound, "not_found")
+
+	now := time.Date(2026, 12, 30, 14, 5, 0, 0, time.UTC)
+	var err error
+	if a.h, err = New(Config{Admin: a.admin, Key: key, TriageKey: triageKey, Now: func() time.Time { return now }}); err != nil {
+		t.Fatal(err)
+	}
+	want := func(what string, r result, raw string) {
+		t.Helper()
+		if r.code != http.StatusOK || strings.TrimSpace(r.raw) != raw {
+			t.Errorf("%s: %d %s, want %s", what, r.code, r.raw, raw)
+		}
+	}
+	isOn := func(addr string) bool {
+		t.Helper()
+		snap, err := a.admin.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, on := snap.TriageOf(addr)
+		return on
+	}
+
+	want("status at first", a.as("/v1/triage/status", alice, pw, nil), `{"on":false}`)
+	wantError(t, "wrong password", a.as("/v1/triage/set", alice, "not the password", on), http.StatusForbidden, "wrong_password")
+	wantError(t, "a mailbox that cannot sign in", a.as("/v1/triage/set", "carol@example.test", pw, on), http.StatusForbidden, "wrong_password")
+	wantError(t, "neither on nor off", a.as("/v1/triage/set", alice, pw, nil), http.StatusBadRequest, "bad_request")
+	b, _ := json.Marshal(map[string]any{"address": alice, "password": pw, "on": true})
+	wantError(t, "with the triage key", a.send(http.MethodPost, "/v1/triage/set", "Bearer "+triageKey, strings.NewReader(string(b))), http.StatusNotFound, "not_found")
+	if isOn(alice) {
+		t.Fatal("a refused call switched triage on")
+	}
+
+	want("on", a.as("/v1/triage/set", alice, pw, on), "{}")
+	want("on again", a.as("/v1/triage/set", alice, pw, on), "{}")
+	if !isOn(alice) || isOn(bob) {
+		t.Errorf("on for alice %v, for bob %v", isOn(alice), isOn(bob))
+	}
+	snap, err := a.admin.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := snap.TriageOf(alice); got.SetBy != "owner:"+alice {
+		t.Errorf("switched on by %q", got.SetBy)
+	}
+	if err := a.admin.ReportTriage(alice, store.TriageReport{Time: now, Moved: 4, Kept: 2, Problem: "daily_limit"}); err != nil {
+		t.Fatal(err)
+	}
+	run := `"last_run":{"time":"2026-12-30T14:05:00Z","moved":4,"kept":2,"problem":"daily_limit"}`
+	want("status after a run", a.as("/v1/triage/status", alice, pw, nil), `{"on":true,`+run+`}`)
+	want("another mailbox's status", a.as("/v1/triage/status", bob, pw, nil), `{"on":false}`)
+
+	secret, err := a.admin.IssueTriagePassword("triage", alice)
+	if err != nil || secret == "" {
+		t.Fatal(err)
+	}
+	want("off", a.as("/v1/triage/set", alice, pw, off), "{}")
+	want("off again", a.as("/v1/triage/set", alice, pw, off), "{}")
+	want("status when off", a.as("/v1/triage/status", alice, pw, nil), `{"on":false,`+run+`}`)
+	if left, err := a.admin.AppPasswords(alice); err != nil || len(left) != 0 {
+		t.Errorf("app passwords left: %v, %v", left, err)
+	}
+
+	for i := range store.MaxAppPasswords {
+		if _, _, _, err := a.admin.AddAppPassword("cli:test", bob, string(rune('a'+i)), true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantError(t, "on with every app password used", a.as("/v1/triage/set", bob, pw, on), http.StatusConflict, "limit_reached")
+}

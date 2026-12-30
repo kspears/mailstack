@@ -63,6 +63,51 @@ func (s *server) serveTriage(w http.ResponseWriter, r *http.Request) int {
 	return reply(w, body, s.mapError(err))
 }
 
+type runItem struct {
+	Time    time.Time `json:"time"`
+	Moved   int       `json:"moved"`
+	Kept    int       `json:"kept"`
+	Problem string    `json:"problem"`
+}
+
+// ownTriage and setOwnTriage are an owner's calls, with the shared key and the mailbox's own
+// password. The newest run is given also when triage is off.
+func (s *server) ownTriage(o owner, _ request) (any, error) {
+	snap, err := s.admin.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	runs, err := s.admin.TriageRuns(o.address)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		On      bool     `json:"on"`
+		LastRun *runItem `json:"last_run,omitempty"`
+	}
+	_, out.On = snap.TriageOf(o.address)
+	if len(runs) > 0 {
+		r := runs[0]
+		out.LastRun = &runItem{r.Time, r.Moved, r.Kept, r.Problem}
+	}
+	return out, nil
+}
+
+// setOwnTriage succeeds when triage is already as asked, so a repeated click is not an error.
+func (s *server) setOwnTriage(o owner, req request) (any, error) {
+	if req.On == nil {
+		return nil, errBadRequest
+	}
+	op := s.changer(o).StopTriage
+	if *req.On {
+		op = s.changer(o).StartTriage
+	}
+	if _, err := op(actor(o), o.address); err != nil && !errors.Is(err, generate.ErrTriageUnchanged) {
+		return nil, err
+	}
+	return struct{}{}, nil
+}
+
 func (s *server) triageList(triageRequest) (any, error) {
 	list, err := s.admin.TriageToRun()
 	if err != nil {

@@ -347,6 +347,10 @@ The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.m
 - `/v1/app-passwords/list`, `/create` (`name`, `can_send`, `can_delete`; the reply carries
   the `secret` once), `/revoke` (`id`), and `/v1/password/change` (`new_password`,
   `revoke_app_passwords`).
+- `/v1/triage/status` answers whether the mailbox's daily triage is `on` and its `last_run` (`time`,
+  `moved`, `kept`, `problem`) when there is one; `/v1/triage/set` (`on`) switches it, and succeeds when
+  it is already that way. `409 limit_reached` with 10 app passwords in use. Both answer `404 not_found`
+  when no triage key is set.
 - Five wrong passwords for one address in 15 minutes answer `429 too_many_attempts` for that
   address for 15 minutes; the count is in memory and a restart clears it. Each wrong password
   is logged as `account api: wrong password for address="..."` and a block as
