@@ -182,8 +182,9 @@ func (s *server) readInstructions(req triageRequest) (any, error) {
 		Known     bool       `json:"known"`
 		Text      string     `json:"text"`
 		Changed   *time.Time `json:"changed,omitempty"`
+		ChangedBy string     `json:"changed_by,omitempty"`
 		Suggested *time.Time `json:"suggested,omitempty"`
-	}{in.Version > 0, in.Text, optional(in.Changed), optional(in.Suggested)}, nil
+	}{in.Version > 0, in.Text, optional(in.Changed), in.ChangedBy, optional(in.Suggested)}, nil
 }
 
 func (s *server) suggestInstructions(req triageRequest) (any, error) {

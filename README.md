@@ -378,7 +378,7 @@ signed in when a daily run starts:
 - `/v1/triage/report` (`address`, `time`, `moved`, `kept`, `problem`) records a run. `problem` is
   empty or one of a fixed list, and `time` within the last 30 days; anything else is refused.
 - `/v1/triage/instructions/read` (`address`) answers `known` (false until anything was saved), the
-  `text` in force, `changed`, and `suggested`, when a waiting suggestion was made but never its text.
+  `text` in force, `changed`, `changed_by`, and `suggested`, when a waiting suggestion was made but never its text.
   `/suggest` (`address`, `text`) leaves a suggestion for a person to accept. `/copy` (`address`, `text`,
   `changed`, `suggestion`, `suggested`) takes over what the mailbox held before the store did, and does
   nothing once `known`. They work for any active mailbox, whether its triage is on or not.
