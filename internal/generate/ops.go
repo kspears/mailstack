@@ -134,11 +134,11 @@ func (a *Admin) setPassword(actor, address, password string, revokeAll bool) (su
 			}
 			return c, nil
 		}
-		logs, err := removeAppPasswords(tx, snap, addr)
+		n, logs, err := removeAppPasswords(tx, snap, addr)
 		if err != nil {
 			return changes{}, err
 		}
-		if revoked = len(logs); revoked > 0 {
+		if revoked = n; revoked > 0 {
 			c.summary += "; revoked " + countAppPasswords(revoked)
 		}
 		c.log = append(c.log, logs...)

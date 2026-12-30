@@ -36,14 +36,19 @@ func (e *env) serve(args []string) error {
 	if !site.insecure && !site.proxy.IsValid() {
 		return errors.New("MAILCTL_TRUSTED_PROXY is not set; it is the IP address of the reverse proxy in front of the UI. Without it every failed sign-in would be logged, and banned, under the proxy's own address")
 	}
-	apiListen, apiKey := e.getenv("MAILCTL_API_LISTEN"), ""
+	apiListen, apiKey, triageKey := e.getenv("MAILCTL_API_LISTEN"), "", ""
 	if apiListen != "" {
 		// A wildcard would answer on every network the container is on, the proxy's included.
 		if host, _, err := net.SplitHostPort(apiListen); err != nil || host == "" || net.ParseIP(host).IsUnspecified() {
 			return fmt.Errorf("MAILCTL_API_LISTEN must name one address and port, such as 10.0.5.10:8081, not %q: a wildcard would answer on every network the container is on", apiListen)
 		}
-		if apiKey, err = accountapi.ReadKey(e.getenv("MAILCTL_API_KEY_FILE")); err != nil {
+		if apiKey, err = accountapi.ReadKey("MAILCTL_API_KEY_FILE", e.getenv("MAILCTL_API_KEY_FILE")); err != nil {
 			return err
+		}
+		if path := e.getenv("MAILCTL_TRIAGE_KEY_FILE"); path != "" {
+			if triageKey, err = accountapi.ReadKey("MAILCTL_TRIAGE_KEY_FILE", path); err != nil {
+				return err
+			}
 		}
 	}
 	cfg, err := generate.ConfigFromEnv(e.getenv)
@@ -63,6 +68,7 @@ func (e *env) serve(args []string) error {
 	}
 	handler, err := web.New(web.Config{
 		Admin: admin, Auth: service, AdminHost: site.adminHost, RspamdHost: site.rspamdHost, Insecure: site.insecure,
+		Triage:       triageKey != "",
 		TrustedProxy: site.proxy, ClientAddrHeader: site.addrHeader, Logf: logger.Printf,
 	})
 	if err != nil {
@@ -70,7 +76,7 @@ func (e *env) serve(args []string) error {
 	}
 	var api http.Handler
 	if apiListen != "" {
-		if api, err = accountapi.New(accountapi.Config{Admin: admin, Key: apiKey, Logf: logger.Printf}); err != nil {
+		if api, err = accountapi.New(accountapi.Config{Admin: admin, Key: apiKey, TriageKey: triageKey, Logf: logger.Printf}); err != nil {
 			return err
 		}
 	}

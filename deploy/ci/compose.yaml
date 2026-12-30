@@ -216,10 +216,13 @@ services:
       # deployment) can reach it, and the proxy does not route to it.
       MAILCTL_API_LISTEN: 10.254.78.10:8081
       MAILCTL_API_KEY_FILE: /run/secrets/account-api-key
+      # The triage calls, for postbox-mcp, have a key of their own.
+      MAILCTL_TRIAGE_KEY_FILE: /run/secrets/triage-api-key
     volumes:
       - state:/data/mailstack
       - vmail:/var/vmail:ro
       - ./.keys/account-api/key:/run/secrets/account-api-key:ro
+      - ./.keys/account-api/triage-key:/run/secrets/triage-api-key:ro
     networks:
       edge:
       account:
@@ -254,6 +257,7 @@ services:
     volumes:
       - ./probe.py:/probe.py:ro
       - ./.keys/account-api/key:/account-api-key:ro
+      - ./.keys/account-api/triage-key:/triage-api-key:ro
       - ./webprobe.py:/webprobe.py:ro
       - ./.keys/tls/tls.crt:/ca.crt:ro
       - ./.keys/rspamd/controller-password:/rspamd-controller-password:ro

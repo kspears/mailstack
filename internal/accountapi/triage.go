@@ -1,0 +1,99 @@
+package accountapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/kspears/mailstack/internal/generate"
+	"github.com/kspears/mailstack/internal/store"
+)
+
+// The triage calls are postbox-mcp's (docs/specs/mailbox-cleanup.md in kspears/postbox). Nobody is
+// signed in when a daily run starts, so they carry the triage key alone. That key therefore opens
+// every mailbox whose triage is on, to read, move and delete mail but not to send, and no other.
+
+// triageActor is who the change log says made a run's app password.
+const triageActor = "triage"
+
+type triageRequest struct {
+	Address string    `json:"address"`
+	Time    time.Time `json:"time"`
+	Moved   int       `json:"moved"`
+	Kept    int       `json:"kept"`
+	Problem string    `json:"problem"`
+}
+
+// triageItem is one mailbox whose triage is on. Requested and LastRun are absent for never.
+type triageItem struct {
+	Address   string     `json:"address"`
+	Since     time.Time  `json:"since"`
+	Requested *time.Time `json:"requested,omitempty"`
+	LastRun   *time.Time `json:"last_run,omitempty"`
+}
+
+func (s *server) serveTriage(w http.ResponseWriter, r *http.Request) int {
+	h, ok := map[string]func(triageRequest) (any, error){
+		"/v1/triage/list":     s.triageList,
+		"/v1/triage/password": s.triagePassword,
+		"/v1/triage/report":   s.triageReport,
+	}[r.URL.Path]
+	if !ok {
+		return reply(w, nil, errNotFound)
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		return reply(w, nil, apiError{http.StatusMethodNotAllowed, "method_not_allowed"})
+	}
+	var req triageRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		return reply(w, nil, errBadRequest)
+	}
+	body, err := h(req)
+	switch {
+	case errors.Is(err, store.ErrTriageOff):
+		err = apiError{http.StatusConflict, "not_enabled"}
+	case errors.Is(err, generate.ErrTooManyIssued):
+		err = apiError{http.StatusTooManyRequests, "too_many_issued"}
+	}
+	return reply(w, body, s.mapError(err))
+}
+
+func (s *server) triageList(triageRequest) (any, error) {
+	list, err := s.admin.TriageToRun()
+	if err != nil {
+		return nil, err
+	}
+	optional := func(t time.Time) *time.Time {
+		if t.IsZero() {
+			return nil
+		}
+		return &t
+	}
+	items := make([]triageItem, len(list))
+	for i, t := range list {
+		items[i] = triageItem{t.Mailbox, t.Since, optional(t.Requested), optional(t.Report.Time)}
+	}
+	return map[string][]triageItem{"mailboxes": items}, nil
+}
+
+func (s *server) triagePassword(req triageRequest) (any, error) {
+	secret, err := s.admin.WithDeadline(time.Now().Add(s.timeout)).IssueTriagePassword(triageActor, req.Address)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"secret": secret}, nil
+}
+
+// triageReport takes counts and one of a fixed set of problems, so nothing from a message can
+// reach the admin UI.
+func (s *server) triageReport(req triageRequest) (any, error) {
+	if _, known := store.TriageProblems[req.Problem]; req.Problem != "" && !known || req.Time.IsZero() || req.Moved < 0 || req.Kept < 0 {
+		return nil, errBadRequest
+	}
+	return struct{}{}, s.admin.ReportTriage(req.Address, store.TriageReport{Time: req.Time, Moved: req.Moved, Kept: req.Kept, Problem: req.Problem})
+}

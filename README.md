@@ -210,6 +210,7 @@ connections, queued mail kept) is what ends a submission session sending as it.
 | `MAILCTL_DEV` | unset | `1` serves over plain HTTP for local work: cookies lose `Secure` and the `__Host-` prefix. Refused unless `MAILCTL_LISTEN` is loopback (`127.0.0.1:`, `localhost:`, `[::1]:`) |
 | `MAILCTL_API_LISTEN` | unset | listen address of the account API (below), for example `10.0.5.10:8081`. It must name one address: `serve` refuses a wildcard such as `:8081`. Unset: the API is off |
 | `MAILCTL_API_KEY_FILE` | required with the API | file holding the API's shared key, the base64 text of at least 32 random bytes on one line (`openssl rand -base64 32`). `serve` refuses to start without a usable one |
+| `MAILCTL_TRIAGE_KEY_FILE` | unset | file holding the triage calls' own key, in the same form and different from the other. Unset: those calls are off |
 
 The Aliases page can be searched, narrowed to one recipient and sorted by either column. The view
 is in the query string, so the page still needs no script. A mailbox's own page lists every alias
@@ -230,6 +231,14 @@ cannot run them.
 The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
 Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the
 account API, or with `mailctl app-password add`; the UI cannot create one and never shows one.
+
+"Daily triage" on the mailbox page (or `mailctl triage on|off|run <address>`) lets postbox-mcp go
+through the mailbox's new mail each day by the owner's saved instructions
+(`docs/specs/mailbox-cleanup.md` in kspears/postbox). The page offers it when
+`MAILCTL_TRIAGE_KEY_FILE` is set, and shows when it last ran, how many messages moved and any
+problem, never a sender or subject. While it is on it holds one of the ten app passwords, named
+"Daily triage", which can delete and not send. Revoking that app password, or all of them,
+switches it off.
 
 ### Status page
 
@@ -348,8 +357,24 @@ The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.m
   Lock and watcher together wait at most `MAILCTL_APPLY_TIMEOUT`, then answer
   `503 unavailable`, again changing nothing.
 
-The API has no TLS and no authentication beyond the key and the mailbox password, so it
-must listen on a network only Postbox can reach: not the proxy's, and never a published
+The triage calls are postbox-mcp's. They carry the triage key and **no password**, because nobody
+is signed in when a daily run starts:
+
+- `/v1/triage/list` answers the mailboxes that are on and `active`: `address`, `since`, and
+  `requested` and `last_run` when there are any.
+- `/v1/triage/password` (`address`) makes the mailbox's "Daily triage" app password, in place of the
+  one before, and answers its `secret`. `409 not_enabled` when triage is off, `429 too_many_issued`
+  after 4 in a UTC day.
+- `/v1/triage/report` (`address`, `time`, `moved`, `kept`, `problem`) records a run. `problem` is
+  empty or one of a fixed list; anything else is refused.
+
+Whoever holds the triage key can therefore read, move and delete mail in every mailbox whose
+triage is on, from anywhere IMAP is reachable. It opens no other mailbox and cannot send. If it
+leaks: replace the key, run `mailctl triage off` for each mailbox `mailctl triage list` shows, and
+end open connections with `doveadm kick`. Each password made is in the change log.
+
+The API has no TLS and no authentication beyond the keys and the mailbox password, so it
+must listen on a network only Postbox and postbox-mcp can reach: not the proxy's, and never a published
 port. `deploy/ci/compose.yaml` puts it on an internal network of its own.
 
 ### Running it locally

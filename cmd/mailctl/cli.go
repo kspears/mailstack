@@ -35,6 +35,7 @@ const usage = `mailctl mailbox list|add|passwd|state|remove ...
        mailctl group list|add|set|remove ...
        mailctl sendas list|add|remove ...
        mailctl app-password list|add|revoke ...
+       mailctl triage list|on|off|run ...
        mailctl domain list|add|remove ...
        mailctl admin list|add|reset|remove ...
        mailctl log | apply [--publish-empty] | serve | import-mailcow | learn --controller <url> --password-file <path> spam|ham | install-self <directory>`
@@ -78,7 +79,7 @@ func (e *env) dispatch(args []string) error {
 	case "apply":
 		return e.apply(rest)
 	}
-	if !slices.Contains([]string{"mailbox", "alias", "group", "sendas", "app-password", "domain", "admin", "log"}, cmd) {
+	if !slices.Contains([]string{"mailbox", "alias", "group", "sendas", "app-password", "triage", "domain", "admin", "log"}, cmd) {
 		return usageError(usage)
 	}
 	cfg, err := generate.ConfigFromEnv(e.getenv)
@@ -101,6 +102,8 @@ func (e *env) dispatch(args []string) error {
 		return e.sendas(admin, rest)
 	case "app-password":
 		return e.appPassword(admin, rest)
+	case "triage":
+		return e.triage(admin, rest)
 	case "domain":
 		return e.domain(admin, rest)
 	case "admin":
@@ -331,6 +334,31 @@ func (e *env) appPassword(a *generate.Admin, args []string) error {
 		return e.ok(a.RevokeAllAppPasswords(actor, pos[0]))
 	case args[0] == "revoke" && !all && len(pos) == 2:
 		return e.ok(a.RevokeAppPassword(actor, pos[0], pos[1]))
+	}
+	return usageError(u)
+}
+
+// triage switches a mailbox's daily triage; postbox-mcp makes the runs.
+func (e *env) triage(a *generate.Admin, args []string) error {
+	const u = "triage list|on <address>|off <address>|run <address>"
+	if len(args) == 0 {
+		return usageError(u)
+	}
+	ops := map[string]func(actor, address string) (string, error){"on": a.StartTriage, "off": a.StopTriage, "run": a.RequestTriage}
+	op := ops[args[0]]
+	switch {
+	case args[0] == "list" && len(args) == 1:
+		return e.list(a, func(w io.Writer, snap store.Snapshot) {
+			for _, t := range snap.Triage {
+				last := "no run yet"
+				if !t.Report.Time.IsZero() {
+					last = fmt.Sprintf("%s\tmoved %d\tkept %d\t%s", t.Report.Time.UTC().Format(time.RFC3339), t.Report.Moved, t.Report.Kept, t.Report.Problem)
+				}
+				fmt.Fprintf(w, "%s\t%s\n", t.Mailbox, last)
+			}
+		})
+	case op != nil && len(args) == 2:
+		return e.ok(op(e.actor(), args[1]))
 	}
 	return usageError(u)
 }

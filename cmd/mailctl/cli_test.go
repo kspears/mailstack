@@ -209,6 +209,12 @@ func TestCLIAppPassword(t *testing.T) {
 		{[]string{"app-password", "revoke", alice, "--all"}, "", 0, `^ok: revoked 1 app passwords of alice@example.test\n$`, ""},
 		{[]string{"app-password", "revoke", alice, "--all"}, "", 0, `^ok: revoked 0 app passwords of alice@example.test\n$`, ""},
 		{[]string{"app-password", "list", alice}, "", 0, `^$`, ""},
+		{[]string{"triage", "on", alice}, "", 0, `^ok: daily triage is on for alice@example.test\n$`, ""},
+		{[]string{"triage", "list"}, "", 0, `^alice@example.test  no run yet\n$`, ""},
+		{[]string{"triage", "run", alice}, "", 0, `^ok: asked for a triage run of alice@example.test; `, ""},
+		{[]string{"triage", "off", alice}, "", 0, `^ok: daily triage is off for alice@example.test\n$`, ""},
+		{[]string{"triage", "run", alice}, "", 1, `^$`, "error: daily triage is off for this mailbox\n"},
+		{[]string{"triage", "list", alice}, "", 2, `^$`, "error: usage: mailctl triage "},
 		{[]string{"app-password", "revoke", alice}, "", 2, `^$`, "error: usage: mailctl app-password "},
 		{[]string{"mailbox", "passwd", alice}, "abcd-efgh-ijkl-mnop\nabcd-efgh-ijkl-mnop\n", 1, `^$`, "error: password must not have the form of an app password\n"},
 	}

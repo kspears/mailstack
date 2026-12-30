@@ -1,0 +1,56 @@
+package web
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/kspears/mailstack/internal/store"
+)
+
+func TestTriageSection(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test"
+	if strings.Contains(u.get(page).body, "Daily triage") {
+		t.Error("offered with nothing to run it")
+	}
+	h, err := New(Config{Admin: u.admin, Auth: u.auth, AdminHost: adminHost, Triage: true, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := u.h
+	u.h = h
+	form := func() url.Values { return url.Values{"address": {alice}} }
+
+	if body := u.get(page).body; !strings.Contains(body, `action="/mailboxes/triage/on"`) || strings.Contains(body, "/triage/run") {
+		t.Errorf("off:\n%s", body)
+	}
+	r := u.post("/mailboxes/triage/on", form())
+	wantFlash(t, r, "ok: daily triage is on for "+alice)
+	if !strings.Contains(r.body, "No run yet.") || !strings.Contains(r.body, `action="/mailboxes/triage/off"`) || strings.Contains(r.body, "waiting to start") {
+		t.Errorf("on:\n%s", r.body)
+	}
+	r = u.post("/mailboxes/triage/run", form())
+	if !strings.Contains(r.body, "A run is waiting to start.") {
+		t.Errorf("after run now:\n%s", r.body)
+	}
+	at := u.snapshot().Triage[0].Requested
+	if err := u.admin.ReportTriage(alice, store.TriageReport{Time: at, Moved: 7, Kept: 2, Problem: "mailbox_full"}); err != nil {
+		t.Fatal(err)
+	}
+	body := u.get(page).body
+	if !strings.Contains(body, "7 moved, 2 left in the Inbox.") || !strings.Contains(body, "The mailbox is full") || strings.Contains(body, "waiting to start") {
+		t.Errorf("after a run:\n%s", body)
+	}
+	// Still on when nothing runs it any more: the way to switch it off stays.
+	u.h = plain
+	if !strings.Contains(u.get(page).body, `action="/mailboxes/triage/off"`) {
+		t.Error("no way to switch it off")
+	}
+	wantFlash(t, u.post("/mailboxes/triage/off", form()), "ok: daily triage is off for "+alice)
+	entries, _ := u.admin.Log()
+	if last := entries[len(entries)-1]; last.Actor != adminEmail || last.Action != "triage.off" {
+		t.Errorf("last log entry = %+v", last)
+	}
+}

@@ -130,3 +130,9 @@ rollback across a schema change fails loudly instead.
 `acl group-override=nodelete { rights = lrwsipk }` entry. It fails open and silently: without
 any one of them a no-delete app password has full rights. A dovecot upgrade that renames any
 of them must be checked against the no-delete probe in `deploy/ci/test.sh`.
+
+## Daily triage (mailctl 0.8.0)
+
+mailctl 0.8.0 moves the store to schema version 5. An older mailctl refuses that store, so rolling
+back needs the `store.db` from before the upgrade and loses later account changes: take a backup
+first. The triage calls stay off until `MAILCTL_TRIAGE_KEY_FILE` is set.

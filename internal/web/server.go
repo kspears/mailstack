@@ -59,6 +59,8 @@ type Config struct {
 	TrustedProxy     netip.Addr
 	ClientAddrHeader string
 	Logf             func(format string, args ...any)
+	// Triage says that something is there to run daily triage, so the switch is offered.
+	Triage bool
 }
 
 type server struct {
@@ -119,6 +121,9 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /mailboxes/remove", s.mailboxRemove)
 	mux.HandleFunc("POST /mailboxes/app-passwords/revoke", s.appPasswordRevoke)
 	mux.HandleFunc("POST /mailboxes/app-passwords/revoke-all", s.appPasswordRevokeAll)
+	mux.HandleFunc("POST /mailboxes/triage/on", s.triage(s.admin.StartTriage))
+	mux.HandleFunc("POST /mailboxes/triage/off", s.triage(s.admin.StopTriage))
+	mux.HandleFunc("POST /mailboxes/triage/run", s.triage(s.admin.RequestTriage))
 	mux.HandleFunc("GET /aliases", s.aliases)
 	mux.HandleFunc("GET /aliases/edit", s.aliasEdit)
 	mux.HandleFunc("POST /aliases/add", s.aliasAdd)
@@ -372,8 +377,9 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		Aliases      []store.Alias
 		CanLock      bool
 		Locked       bool
+		Triage       triageView
 	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list, mailboxAliases(snap, m.Address),
-		m.State == store.Active, m.State == store.ReceiveOnly})
+		m.State == store.Active, m.State == store.ReceiveOnly, s.triageView(snap, m.Address)})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
