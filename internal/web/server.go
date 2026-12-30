@@ -370,6 +370,11 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "snapshot", err)
 		return
 	}
+	triage, err := s.triageView(snap, m.Address)
+	if err != nil {
+		s.fail(w, "triage runs", err)
+		return
+	}
 	s.render(w, r, "mailbox_edit", "mailboxes", m.Address, struct {
 		store.Mailbox
 		States       []store.State
@@ -379,7 +384,7 @@ func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
 		Locked       bool
 		Triage       triageView
 	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list, mailboxAliases(snap, m.Address),
-		m.State == store.Active, m.State == store.ReceiveOnly, s.triageView(snap, m.Address)})
+		m.State == store.Active, m.State == store.ReceiveOnly, triage})
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {

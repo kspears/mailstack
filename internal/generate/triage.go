@@ -165,6 +165,11 @@ func (a *Admin) ReportTriage(address string, r store.TriageReport) error {
 	return a.st.ReportTriage(addr, r)
 }
 
+// TriageRuns returns the runs kept for a mailbox, newest first.
+func (a *Admin) TriageRuns(address string) ([]store.TriageReport, error) {
+	return a.st.TriageRuns(address)
+}
+
 // appPasswordsHeld counts the places among the ten that are taken, one held for a triage
 // password not made yet included.
 func appPasswordsHeld(snap store.Snapshot, addr string) int {

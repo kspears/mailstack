@@ -45,12 +45,11 @@
 <tbody>{{range .Aliases}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a>{{if .Group}} <small class="tag">group</small>{{end}}</td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
 {{end}}</tbody>
 </table></div>{{else}}<p>No alias or group delivers here.</p>{{end}}
-{{with .Triage}}{{if or .On .Offered}}<h2>Daily triage</h2>
+{{with .Triage}}{{if or .On .Offered .Runs}}<h2>Daily triage</h2>
 <div class="card">
 <p>Each morning Claude goes through the new mail in this Inbox by the owner's saved cleanup instructions. It leaves, files, junks or trashes each message, and can unsubscribe from ads. Each message's sender and subject go to Anthropic, never its text, along with the cleanup instructions, the folder names, and what was done with the sender's mail in the last 30 days.</p>
-{{if .On}}<p>On since {{stamp .Since}}. {{if .Report.Time.IsZero}}No run yet.{{else}}Last run {{stamp .Report.Time}}: {{.Report.Moved}} moved, {{.Report.Kept}} left in the Inbox.{{end}}{{if .Waiting}} A run is waiting to start.{{end}}</p>
-{{with .Problem}}<p class="bad">{{.}}</p>
-{{end}}<form method="post" action="/mailboxes/triage/run">
+{{if .On}}<p>On since {{stamp .Since}}. {{if .Waiting}}A run is waiting to start.{{else if not .Runs}}No run yet.{{end}}</p>
+<form method="post" action="/mailboxes/triage/run">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <button class="plain" type="submit">Run now</button>
@@ -61,12 +60,18 @@
 <p class="muted">Turning it off moves nothing back.</p>
 <button class="danger" type="submit">Turn off</button>
 </form>
-{{else}}<form method="post" action="/mailboxes/triage/on">
+{{else if .Offered}}<form method="post" action="/mailboxes/triage/on">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <p class="muted">Off. It starts with mail from the day before you turn it on.</p>
 <button type="submit">Turn on</button>
 </form>
+{{end}}{{with .Runs}}<h3>Recent runs</h3>
+<div class="scroll"><table class="list">
+<thead><tr><th>Run</th><th>Mail</th><th>Result</th></tr></thead>
+<tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{.Moved}} moved, {{.Kept}} left in the Inbox</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
+{{end}}</tbody>
+</table></div>
 {{end}}</div>
 {{end}}{{end}}<h2>App passwords</h2>
 {{if .AppPasswords}}<div class="scroll"><table class="list">
