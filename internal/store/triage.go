@@ -48,6 +48,7 @@ type TriageReport struct {
 var TriageProblems = map[string]string{
 	"no_instructions":    "This mailbox has no saved cleanup instructions, so nothing was done.",
 	"sign_in_refused":    "The mail server refused the run's app password.",
+	"password_limit":     "The run used up the day's app passwords, so no more runs are made until tomorrow (UTC).",
 	"mail_unavailable":   "The mail server did not answer.",
 	"claude_unavailable": "Claude gave no usable answer for some of the mail, which stays in the Inbox until a later run.",
 	"daily_limit":        "The daily limit on changes was reached. The rest waits for the next run.",
