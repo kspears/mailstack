@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -97,4 +98,17 @@ func (s *server) triageDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) { return s.admin.DiscardSuggestion(actor, addr, version) })
+}
+
+// sortedCounts words a run's counts. It names the total first, because "0 left in the Inbox" reads
+// as an empty Inbox, while a run counts only the mail it sorted.
+func sortedCounts(moved, kept int) string {
+	switch n := moved + kept; n {
+	case 0:
+		return "No messages sorted"
+	case 1:
+		return fmt.Sprintf("1 message sorted: %d moved, %d kept", moved, kept)
+	default:
+		return fmt.Sprintf("%d messages sorted: %d moved, %d kept", n, moved, kept)
+	}
 }

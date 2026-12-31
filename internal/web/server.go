@@ -90,6 +90,7 @@ func New(cfg Config) (http.Handler, error) {
 		return nil, fmt.Errorf("generate CSRF key: %w", err)
 	}
 	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join, "aliasLink": aliasLink,
+		"sorted": sortedCounts,
 		// soft lets a comma-joined target list wrap between addresses instead of inside one.
 		"soft": func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
 		"capitalize": func(s string) string {

@@ -101,7 +101,7 @@
 {{end}}{{end}}{{end}}{{with .Runs}}<h3>Recent runs</h3>
 <div class="scroll"><table class="list">
 <thead><tr><th>Run</th><th>Mail</th><th>Result</th></tr></thead>
-<tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{.Moved}} moved, {{.Kept}} left in the Inbox</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
+<tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{sorted .Moved .Kept}}</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
 {{end}}</tbody>
 </table></div>
 {{end}}</div>

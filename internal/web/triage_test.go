@@ -41,7 +41,7 @@ func TestTriageSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := u.get(page).body
-	if !strings.Contains(body, "<td>7 moved, 2 left in the Inbox</td><td class=\"wrap bad\">The mailbox is full") || strings.Contains(body, "No run yet.") || strings.Contains(body, "waiting to start") {
+	if !strings.Contains(body, "<td>9 messages sorted: 7 moved, 2 kept</td><td class=\"wrap bad\">The mailbox is full") || strings.Contains(body, "No run yet.") || strings.Contains(body, "waiting to start") {
 		t.Errorf("after a run:\n%s", body)
 	}
 	if err := u.admin.ReportTriage(alice, store.TriageReport{Time: at.Add(time.Hour), Moved: 1}); err != nil {
@@ -140,5 +140,20 @@ func TestTriageInstructions(t *testing.T) {
 	}
 	if body := u.get(page).body; strings.Contains(body, "Cleanup instructions") {
 		t.Error("the editor shows where nothing reads the text")
+	}
+}
+
+func TestSortedCounts(t *testing.T) {
+	for _, c := range []struct {
+		moved, kept int
+		want        string
+	}{
+		{0, 0, "No messages sorted"},
+		{1, 0, "1 message sorted: 1 moved, 0 kept"},
+		{5, 0, "5 messages sorted: 5 moved, 0 kept"},
+	} {
+		if got := sortedCounts(c.moved, c.kept); got != c.want {
+			t.Errorf("sortedCounts(%d, %d) = %q, want %q", c.moved, c.kept, got, c.want)
+		}
 	}
 }
