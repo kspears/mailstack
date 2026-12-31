@@ -228,13 +228,15 @@ sign-in" sets a mailbox to receive-only: new sign-ins stop, app passwords includ
 keeps arriving. The page also shows the two commands above that end open sessions, since the UI
 cannot run them.
 
-The mailbox page lists the mailbox's app passwords (name, access, created, created by) with
-Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the
-account API, or with `mailctl app-password add`; the UI cannot create one and never shows one.
+The mailbox page has a tab each for the account (password, sign-in, removal), the addresses that
+deliver to it, its app passwords and daily triage. The app passwords tab lists them (name,
+access, created, created by) with Revoke and "Revoke all". App passwords are created by their
+owner in Postbox, through the account API, or with `mailctl app-password add`; the UI cannot
+create one and never shows one.
 
 "Daily triage" on the mailbox page (or `mailctl triage on|off|run <address>`, or the owner in Postbox)
 lets postbox-mcp go through the mailbox's new mail each day by its cleanup instructions
-(`docs/specs/mailbox-cleanup.md` in kspears/postbox). The instructions are edited on the same page or
+(`docs/specs/mailbox-cleanup.md` in kspears/postbox). The instructions are edited on the same tab or
 by the owner in Postbox. They are in the account store, so its backups hold them and mail encryption
 does not cover them. The page offers it when
 `MAILCTL_TRIAGE_KEY_FILE` is set, and lists the last 14 runs: when, how many messages moved and

@@ -12,7 +12,7 @@ import (
 func TestTriageSection(t *testing.T) {
 	u := newUI(t)
 	u.addAlice()
-	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test"
+	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test&tab=triage"
 	if strings.Contains(u.get(page).body, "Daily triage") {
 		t.Error("offered with nothing to run it")
 	}
@@ -73,7 +73,7 @@ func TestTriageSection(t *testing.T) {
 func TestTriageInstructions(t *testing.T) {
 	u := newUI(t)
 	u.addAlice()
-	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test"
+	const alice, page = "alice@example.test", "/mailboxes/edit?address=alice@example.test&tab=triage"
 	var err error
 	if u.h, err = New(Config{Admin: u.admin, Auth: u.auth, AdminHost: adminHost, Triage: true, Logf: t.Logf}); err != nil {
 		t.Fatal(err)

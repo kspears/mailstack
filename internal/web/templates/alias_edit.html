@@ -1,19 +1,23 @@
 {{define "alias_edit"}}{{template "head" .}}
-{{with .Data}}<h2>Deliver to</h2>
-<form class="card" method="post" action="/aliases/targets">
+{{with .Data}}<form class="card" method="post" action="/aliases/targets">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{.Address}}">
 <label for="t-targets">Deliver to (comma-separated)</label>
 <input id="t-targets" name="targets" value="{{join .Targets ", "}}" autocapitalize="none" autocomplete="off" required>
 <p class="muted">The change takes effect in one step; the alias keeps working throughout.</p>
-<button type="submit">Save targets</button>
+<button type="submit">Save</button>
 </form>
+<div class="card row">
+<p>A group is an alias with a list of members to tick, and a choice of whether they can send as it.</p>
 <a class="button plain" href="/groups/edit?address={{.Address}}">Make this a group...</a>
+</div>
+<details class="card confirm"><summary>Remove this alias...</summary>
 <form method="post" action="/aliases/remove">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{.Address}}">
+<p>Mail to {{.Address}} will be refused. The mailboxes it delivers to stay as they are.</p>
 <button class="danger" type="submit">Remove {{.Address}}</button>
 </form>
+</details>
 {{end}}
-<a class="button plain" href="/aliases">Back to aliases</a>
 {{template "foot" .}}{{end}}

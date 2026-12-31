@@ -58,11 +58,11 @@ state, so nothing new goes in the change log.
 2. They land on `/status`. The nav shows a `Status` link first, before `Mailboxes`.
 3. At the top is one verdict line: `No problems found`, `Needs attention` or
    `Something is wrong`, on a green, yellow or red background. Under it is one line per yellow or
-   red reason, red first, then in the card order below. Under the reasons, in muted text:
+   red reason, red first, then in the card order below. Under the cards, in muted text:
    `This page checks postfix's watcher, the account files and disk space. It does not check
    dovecot, spam filtering or the outside world.`
 4. Below that is one card per check, in this order. Each card has a mark: green, yellow, red, or
-   neutral (no colour, information only). Each card shows a short value:
+   neutral (no colour, information only), shown as a dot beside its title. Each card shows a short value:
    - **Postfix watcher**: `Last seen 12 s ago`.
    - **Account files**: `In use: <generation id>`, plus `Matches the account store`. When `watcher/status` reports an error for a generation other than the one in use, a second line reads `Last change was rejected: <message>`.
    - **Pending change**: `None`, or `<generation id>, waiting <age>`.
@@ -83,8 +83,10 @@ state, so nothing new goes in the change log.
 3. Tapping the address opens the existing edit page.
 
 Aliases use the same table (Alias, Delivers to) with `Add an alias` folded at the top. On a wide
-screen, pages are up to 64rem wide and the Status cards tile into columns; forms and single cards
-stay 40rem wide. The signed-in address and `Sign out` sit together at the end of the nav.
+screen the nav is a column at the left, pages are up to 64rem wide and the Status cards tile into
+columns; forms and single cards stay 44rem wide. The signed-in address and `Sign out` sit together
+at the top right. On a phone the nav, with the signed-in admin's own page, folds under a `Menu`
+button.
 
 ### Phone use
 

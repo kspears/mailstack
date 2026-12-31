@@ -3,8 +3,8 @@
 <button type="button" data-passkey="get" data-begin="/signin/passkey/begin" data-finish="/signin/passkey/finish" data-next="/status" data-csrf="{{.CSRF}}">Sign in with a passkey</button>
 <p id="passkey-status" class="muted" role="status"></p>
 </div>
-<h2>Or with your password</h2>
 <form class="card" method="post" action="/signin">
+<h2>Or with your password</h2>
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <label for="si-address">Admin address</label>
 <input id="si-address" name="address" type="email" autocomplete="username" required>

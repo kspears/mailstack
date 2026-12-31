@@ -1,32 +1,41 @@
+{{define "nav"}}<a href="/status"{{if eq .Nav "status"}} aria-current="page"{{end}}>Status</a>
+<a href="/mailboxes"{{if eq .Nav "mailboxes"}} aria-current="page"{{end}}>Mailboxes</a>
+<a href="/aliases"{{if eq .Nav "aliases"}} aria-current="page"{{end}}>Aliases</a>
+<a href="/groups"{{if eq .Nav "groups"}} aria-current="page"{{end}}>Groups</a>
+<a href="/sendas"{{if eq .Nav "sendas"}} aria-current="page"{{end}}>Send-as</a>
+<a href="/domains"{{if eq .Nav "domains"}} aria-current="page"{{end}}>Domains</a>
+<a href="/log"{{if eq .Nav "log"}} aria-current="page"{{end}}>Change log</a>
+{{if .Rspamd}}<a href="{{.Rspamd}}">Spam filter</a>
+{{end}}{{end}}
 {{define "head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} - mailctl</title>
+<title>{{.Title}} - Mail admin</title>
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/style.css">
 {{if .Script}}<script src="/static/passkey.js" defer></script>
 {{end}}
 </head>
-<body>
-{{if .Actor}}<header><nav>
-<a href="/status"{{if eq .Nav "status"}} aria-current="page"{{end}}>Status</a>
-<a href="/mailboxes"{{if eq .Nav "mailboxes"}} aria-current="page"{{end}}>Mailboxes</a>
-<a href="/aliases"{{if eq .Nav "aliases"}} aria-current="page"{{end}}>Aliases</a>
-<a href="/groups"{{if eq .Nav "groups"}} aria-current="page"{{end}}>Groups</a>
-<a href="/domains"{{if eq .Nav "domains"}} aria-current="page"{{end}}>Domains</a>
-<a href="/sendas"{{if eq .Nav "sendas"}} aria-current="page"{{end}}>Send-as</a>
-<a href="/log"{{if eq .Nav "log"}} aria-current="page"{{end}}>Log</a>
-{{if .Rspamd}}<a href="{{.Rspamd}}">Spam filter</a>
-{{end}}<div class="me">
+<body{{if not .Actor}} class="signed-out"{{end}}>
+<header>
+<a class="brand" href="/"><img src="/static/icon.svg" alt="" width="32" height="32">Mail admin</a>
+{{if .Actor}}<div class="me">
 <a href="/account" title="Your sign-in"{{if eq .Nav "account"}} aria-current="page"{{end}}>{{.Actor}}</a>
 <form method="post" action="/signout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="plain" type="submit">Sign out</button></form>
 </div>
-</nav></header>{{end}}
-<main>
-<h1>{{.Title}}</h1>
+{{/* The same menu twice: beside the page on a wide screen, and folded here on a phone. The
+style sheet hides one of them, so only the other is read out or tabbed to. */}}<details class="menu"><summary>Menu</summary><nav aria-label="Menu">
+{{template "nav" .}}<a href="/account"{{if eq .Nav "account"}} aria-current="page"{{end}}>Your sign-in</a>
+</nav></details>
+{{end}}</header>
+{{if .Actor}}<nav class="side" aria-label="Main">
+{{template "nav" .}}</nav>
+{{end}}<main>
+{{with .Up}}<a class="up" href="{{.URL}}">{{.Label}}</a>
+{{end}}<h1>{{.Title}}</h1>
 {{if .Flash}}<p class="flash {{if .IsErr}}error{{else}}ok{{end}}" role="status">{{.Flash}}</p>{{end}}
 {{end}}
 {{define "foot"}}</main>

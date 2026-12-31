@@ -1,4 +1,4 @@
 {{define "domains"}}{{template "head" .}}
-{{if .Data}}<div class="grid">{{range .Data}}<p class="card">{{.}}</p>{{end}}</div>{{else}}<p>No domains.</p>{{end}}
-<p>Domains are added from the command line (<code>mailctl domain add</code>), because a new domain also needs DNS records and an SES identity.</p>
+{{if .Data}}<ul class="card rows">{{range .Data}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>No domains.</p>{{end}}
+<p class="note">Domains are added from the command line (<code>mailctl domain add</code>), because a new domain also needs DNS records and an SES identity.</p>
 {{template "foot" .}}{{end}}

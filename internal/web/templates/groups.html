@@ -9,7 +9,7 @@
 <button type="submit">Add group</button>
 </form>
 </details>
-{{if .Data.Groups}}<div class="scroll"><table class="list">
+{{if .Data.Groups}}<div class="card scroll"><table class="list">
 <thead><tr><th>Group</th><th>Members</th></tr></thead>
 <tbody>{{range .Data.Groups}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a></td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
 {{end}}</tbody>
@@ -33,10 +33,12 @@
 {{template "group_fields" .}}
 <button type="submit">{{if $.Data.Group}}Save group{{else}}Make this a group{{end}}</button>
 </form>
-{{if $.Data.Group}}<form method="post" action="/groups/remove">
+{{if $.Data.Group}}<details class="card confirm"><summary>Remove this group...</summary>
+<form method="post" action="/groups/remove">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{.Address}}">
+<p>Mail to {{.Address}} will be refused. The members' own mailboxes stay as they are.</p>
 <button class="danger" type="submit">Remove {{.Address}}</button>
-</form>{{end}}{{end}}
-<a class="button plain" href="/groups">Back to groups</a>
+</form>
+</details>{{end}}{{end}}
 {{template "foot" .}}{{end}}
