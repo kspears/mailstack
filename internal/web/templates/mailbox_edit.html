@@ -47,7 +47,7 @@
 </table></div>{{else}}<p>No alias or group delivers here.</p>{{end}}
 {{with .Triage}}{{if or .On .Offered .Runs}}<h2>Daily triage</h2>
 <div class="card">
-<p>Each morning Claude goes through the new mail in this Inbox by the owner's saved cleanup instructions. It leaves, files, junks or trashes each message, and can unsubscribe from ads. Each message's sender and subject go to Anthropic, never its text, along with the cleanup instructions, the folder names, and what was done with the sender's mail in the last 30 days.</p>
+<p>Each morning Claude goes through the new mail in this Inbox by the cleanup instructions below. It leaves, files, junks or trashes each message, and can unsubscribe from ads. Each message's sender and subject go to Anthropic, never its text, along with the cleanup instructions, the folder names, and what was done with the sender's mail in the last 30 days.</p>
 {{if .On}}<p>On since {{stamp .Since}}. {{if .Waiting}}A run is waiting to start.{{else if not .Runs}}No run yet.{{end}}</p>
 <form method="post" action="/mailboxes/triage/run">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -66,10 +66,42 @@
 <p class="muted">Off. It starts with mail from the day before you turn it on.</p>
 <button type="submit">Turn on</button>
 </form>
-{{end}}{{with .Runs}}<h3>Recent runs</h3>
+{{end}}{{if .Offered}}<h3>Cleanup instructions</h3>
+{{if .Instructions.Changed.IsZero}}<p class="muted">None saved yet, so a run would do nothing. This is a text to start from.</p>
+{{else}}<p class="muted">Last changed {{stamp .Instructions.Changed}} by {{.Author}}.{{if not .Instructions.Text}} They are empty, so a run does nothing.{{end}}</p>
+{{end}}<form method="post" action="/mailboxes/triage/instructions">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="version" value="{{.Instructions.Version}}">
+<label for="instructions">What Claude should do with this person's new mail</label>
+<textarea id="instructions" name="text" rows="10">
+{{.Box}}</textarea>
+<p class="muted">Used from the next run. The owner can change it in Postbox. To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.</p>
+<button type="submit">Save instructions</button>
+</form>
+{{if .Refused}}<p>Not saved. The saved instructions are now:</p>
+<pre>{{or .Instructions.Text "(none)"}}</pre>
+{{end}}{{with .Instructions}}{{if not .Suggested.IsZero}}<h3>Claude suggests other instructions</h3>
+<p class="muted">Suggested {{stamp .Suggested}}, through this mailbox's Claude connector. Not used until someone saves it. Read it first: a message Claude read could have prompted it.</p>
+<form method="post" action="/mailboxes/triage/instructions">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="version" value="{{.Version}}">
+<label for="suggestion">Suggested instructions</label>
+<textarea id="suggestion" name="text" rows="10">
+{{.Suggestion}}</textarea>
+<button type="submit">Use these instead</button>
+</form>
+<form method="post" action="/mailboxes/triage/discard">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="version" value="{{.Version}}">
+<button class="plain" type="submit">Discard suggestion</button>
+</form>
+{{end}}{{end}}{{end}}{{with .Runs}}<h3>Recent runs</h3>
 <div class="scroll"><table class="list">
 <thead><tr><th>Run</th><th>Mail</th><th>Result</th></tr></thead>
-<tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{.Moved}} moved, {{.Kept}} left in the Inbox</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
+<tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{sorted .Moved .Kept}}</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
 {{end}}</tbody>
 </table></div>
 {{end}}</div>

@@ -28,7 +28,8 @@ p, .muted { color: var(--muted); }
 .flash.ok { background: var(--ok-bg); color: var(--ok-fg); }
 .flash.error { background: var(--err-bg); color: var(--err-fg); }
 label { display: block; margin: .75rem 0 .25rem; font-weight: 600; }
-input, select, button, .button { width: 100%; min-height: 48px; padding: .6rem .75rem; font: inherit; border-radius: .5rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+textarea { resize: vertical; }
+input, select, textarea, button, .button { width: 100%; min-height: 48px; padding: .6rem .75rem; font: inherit; border-radius: .5rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 button, .button { display: block; margin-top: 1rem; background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
 button.danger, .button.danger { background: var(--danger); border-color: var(--danger); color: var(--bg); }
 button.plain, .button.plain { background: transparent; color: var(--fg); border-color: var(--line); }

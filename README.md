@@ -232,9 +232,11 @@ The mailbox page lists the mailbox's app passwords (name, access, created, creat
 Revoke and "Revoke all". App passwords are created by their owner in Postbox, through the
 account API, or with `mailctl app-password add`; the UI cannot create one and never shows one.
 
-"Daily triage" on the mailbox page (or `mailctl triage on|off|run <address>`) lets postbox-mcp go
-through the mailbox's new mail each day by the owner's saved instructions
-(`docs/specs/mailbox-cleanup.md` in kspears/postbox). The page offers it when
+"Daily triage" on the mailbox page (or `mailctl triage on|off|run <address>`, or the owner in Postbox)
+lets postbox-mcp go through the mailbox's new mail each day by its cleanup instructions
+(`docs/specs/mailbox-cleanup.md` in kspears/postbox). The instructions are edited on the same page or
+by the owner in Postbox. They are in the account store, so its backups hold them and mail encryption
+does not cover them. The page offers it when
 `MAILCTL_TRIAGE_KEY_FILE` is set, and lists the last 14 runs: when, how many messages moved and
 stayed, and any problem, never a sender or subject. The list stays when triage is switched off.
 While it is on it holds one of the ten app passwords, named "Daily triage", which can delete and not
@@ -338,7 +340,7 @@ strings on `/_mailstack/finish`.
 
 With `MAILCTL_API_LISTEN` set, `serve` also answers a small JSON API on that address, apart
 from the UI: what a mailbox owner may do to their own account. Postbox is its only client.
-The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.md`.
+The full contract of the password calls (fields, error codes) is in `docs/specs/app-passwords.md`.
 
 - Every call is a `POST` carrying `Authorization: Bearer <key>` (the key file's text, checked
   before the body is read) and a JSON body with the mailbox's `address` and its account
@@ -347,6 +349,14 @@ The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.m
 - `/v1/app-passwords/list`, `/create` (`name`, `can_send`, `can_delete`; the reply carries
   the `secret` once), `/revoke` (`id`), and `/v1/password/change` (`new_password`,
   `revoke_app_passwords`).
+- The owner's triage calls answer `404 not_found` when no triage key is set. `/v1/triage/status`
+  answers whether daily triage is `on`, its `last_run` (`time`, `moved`, `kept`, `problem`) and the
+  waiting `suggestion` (`text`, `time`) when there are any, and `instructions` (`version`, `text`,
+  `changed`, `changed_by`). `/v1/triage/set` (`on`) switches it, and succeeds when it is already
+  that way; `409 limit_reached` with 10 app passwords in use. `/v1/triage/instructions` (`text`,
+  `version`) saves the instructions and drops the suggestion, and `/v1/triage/discard` (`version`)
+  only drops it: `409 changed` when either text changed since `version`, `400 text_too_long` over
+  5,000 characters.
 - Five wrong passwords for one address in 15 minutes answer `429 too_many_attempts` for that
   address for 15 minutes; the count is in memory and a restart clears it. Each wrong password
   is logged as `account api: wrong password for address="..."` and a block as
@@ -357,8 +367,8 @@ The full contract (paths, fields, error codes) is in `docs/specs/app-passwords.m
   Lock and watcher together wait at most `MAILCTL_APPLY_TIMEOUT`, then answer
   `503 unavailable`, again changing nothing.
 
-The triage calls are postbox-mcp's. They carry the triage key and **no password**, because nobody
-is signed in when a daily run starts:
+These calls are postbox-mcp's. They carry the triage key and **no password**, because nobody is
+signed in when a daily run starts:
 
 - `/v1/triage/list` answers the mailboxes that are on and `active`: `address`, `since`, and
   `requested` and `last_run` when there are any.
@@ -367,11 +377,20 @@ is signed in when a daily run starts:
   after 4 in a UTC day.
 - `/v1/triage/report` (`address`, `time`, `moved`, `kept`, `problem`) records a run. `problem` is
   empty or one of a fixed list, and `time` within the last 30 days; anything else is refused.
+- `/v1/triage/instructions/read` (`address`) answers `known` (false until anything was saved), the
+  `text` in force, `changed`, `changed_by`, and `suggested`: when a waiting suggestion was made, never
+  its text.
+  `/suggest` (`address`, `text`) leaves a suggestion for a person to accept. `/copy` (`address`, `text`,
+  `changed`, `suggestion`, `suggested`) takes over what the mailbox held before the store did, and does
+  nothing once `known`; `changed_by` then reads `mailbox:<address>`. They work for any active mailbox, whether its triage is on or not, and answer
+  `409 not_enabled` for any other.
 
 Whoever holds the triage key can therefore read, move and delete mail in every mailbox whose
-triage is on, from anywhere IMAP is reachable. It opens no other mailbox and cannot send. If it
+triage is on, from anywhere IMAP is reachable. It opens no other mailbox and cannot send. It also
+reads every active mailbox's instructions, but replaces none that a person saved. If it
 leaks: replace the key, run `mailctl triage off` for each mailbox `mailctl triage list` shows, and
-end open connections with `doveadm kick`. Each password made is in the change log.
+end open connections with `doveadm kick`. Also read the instructions and suggestions on the mailbox
+pages: it can suggest for any mailbox, and fill in instructions that were empty from the start. Each password made is in the change log.
 
 The API has no TLS and no authentication beyond the keys and the mailbox password, so it
 must listen on a network only Postbox and postbox-mcp can reach: not the proxy's, and never a published

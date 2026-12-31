@@ -21,6 +21,9 @@ const (
 // passwords today.
 var ErrTooManyIssued = errors.New("too many passwords issued today")
 
+// ErrTriageUnchanged is wrapped when triage is already on, or already off, as asked.
+var ErrTriageUnchanged = errors.New("daily triage is already set that way")
+
 // StartTriage switches daily triage on for an active mailbox. The app password it needs is
 // made when the first run asks for it, but its place among the ten is held from now.
 func (a *Admin) StartTriage(actor, address string) (string, error) {
@@ -36,7 +39,7 @@ func (a *Admin) StartTriage(actor, address string) (string, error) {
 			return change{}, fmt.Errorf("%s cannot sign in, so daily triage cannot run; set it to active first", addr)
 		}
 		if _, on := snap.TriageOf(addr); on {
-			return change{}, fmt.Errorf("daily triage is already on for %s", addr)
+			return change{}, kindError{ErrTriageUnchanged, "daily triage is already on for " + addr}
 		}
 		if appPasswordsHeld(snap, addr) >= store.MaxAppPasswords {
 			return change{}, limitReached(addr)
@@ -57,7 +60,7 @@ func (a *Admin) StopTriage(actor, address string) (string, error) {
 	return a.changeMany(actor, func(tx *store.Tx, snap store.Snapshot) (changes, error) {
 		t, on := snap.TriageOf(addr)
 		if !on {
-			return changes{}, fmt.Errorf("daily triage is already off for %s", addr)
+			return changes{}, kindError{ErrTriageUnchanged, "daily triage is already off for " + addr}
 		}
 		c := changes{"daily triage is off for " + addr, nil}
 		if i := slices.IndexFunc(snap.AppPasswords, func(p store.AppPassword) bool { return p.ID == t.PasswordID }); i >= 0 {
