@@ -19,23 +19,31 @@
 {{end}}<div class="buttons"><button type="submit">Reset password</button>
 <button class="plain" type="submit" name="generate" value="1" formnovalidate>Generate a password instead</button></div>
 </form>
-<form class="card" method="post" action="/mailboxes/state">
+<div class="card">
 <h2>Sign-in</h2>
+<form method="post" action="/mailboxes/state">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 {{if eq .State "active"}}<p><b>Active.</b> Mail arrives and the owner can sign in.</p>
-<p class="muted">Locking stops every new sign-in, app passwords included, and mail keeps arriving. Disabling stops the mail too.</p>
-<div class="buttons"><button class="danger" type="submit" name="state" value="receive-only">Lock sign-in</button>
-<button class="plain" type="submit" name="state" value="disabled">Disable mailbox</button></div>
+<p class="muted">Locking stops every new sign-in, app passwords included, and mail keeps arriving.</p>
+<button class="danger" type="submit" name="state" value="receive-only">Lock sign-in</button>
 {{else if eq .State "receive-only"}}<p><b>Receive only.</b> Mail keeps arriving, but nobody can sign in.</p>
-<p class="muted">Unlocking also brings back any app password that has not been revoked. Disabling stops the mail too.</p>
-<div class="buttons"><button type="submit" name="state" value="active">Unlock sign-in</button>
-<button class="plain" type="submit" name="state" value="disabled">Disable mailbox</button></div>
+<p class="muted">Unlocking also brings back any app password that has not been revoked.</p>
+<button type="submit" name="state" value="active">Unlock sign-in</button>
 {{else}}<p><b>Disabled.</b> No mail arrives and nobody can sign in.</p>
 <p class="muted">Enabling also brings back any app password that has not been revoked.</p>
 <div class="buttons"><button type="submit" name="state" value="active">Enable mailbox</button>
 <button class="plain" type="submit" name="state" value="receive-only">Receive mail only</button></div>
 {{end}}</form>
+{{if ne .State "disabled"}}<details class="confirm"><summary>Disable mailbox...</summary>
+<form method="post" action="/mailboxes/state">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<p>Nobody can sign in, and mail to {{.Address}} is refused until you enable it again.</p>
+<button class="danger" type="submit" name="state" value="disabled">Disable {{.Address}}</button>
+</form>
+</details>
+{{end}}</div>
 {{template "end_sessions" .Address}}
 <div class="card row">
 <p>Removing the mailbox leaves its mail on disk. The next page asks first.</p>

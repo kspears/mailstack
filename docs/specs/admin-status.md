@@ -79,7 +79,7 @@ state, so nothing new goes in the change log.
    there are no mailboxes yet.
 2. The mailboxes are a table: Address, Name, State, Last delivery (`<age> ago`, `No mail yet`
    when the mailbox has no delivered message, or `Cannot read mail folder`), and Size. On a
-   phone each row folds to two lines: the address, then the other columns joined by ` · `.
+   phone or a narrow window each row folds to two lines: the address, then the other columns joined by ` · `.
 3. Tapping the address opens the existing edit page.
 
 Aliases use the same table (Alias, Delivers to) with `Add an alias` folded at the top. On a wide

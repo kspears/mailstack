@@ -37,7 +37,7 @@ main { min-width: 0; padding: 1.25rem 1rem 3rem; }
   nav.side { padding: 1rem .6rem; background: var(--card); border-right: 1px solid var(--line); }
   nav.side a { margin-bottom: .15rem; }
   main { max-width: 68rem; padding: 1.5rem 2rem 3rem; }
-  .menu, .phone { display: none; }
+  .menu { display: none; }
 }
 @media (width < 48rem) {
   nav.side, .me a { display: none; }
@@ -55,7 +55,7 @@ h1 { font-size: 1.4rem; margin: 0 0 1rem; overflow-wrap: anywhere; }
 h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
 .card > h2:first-child { margin: 0 0 .5rem; }
 .card.row h2 { margin: 0; }
-p { margin: .5rem 0; color: var(--muted); }
+p { margin: .5rem 0; color: var(--muted); overflow-wrap: anywhere; }
 p:empty { margin: 0; }
 p b { color: var(--fg); }
 .muted, .note { color: var(--muted); font-size: .9rem; }
@@ -115,8 +115,10 @@ details.add[open] > summary::before { content: "\2212"; }
 details.add:not([open]) { width: fit-content; padding: 0; background: var(--accent); border-color: var(--accent); border-radius: .5rem; color: var(--accent-fg); }
 details.add:not([open]) > summary { display: flex; align-items: center; min-height: 44px; padding: .4rem 1rem; }
 details.confirm > summary { color: var(--danger); }
+.card > details.confirm { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 
-/* A list: columns on a wide screen, two lines a row on a phone. */
+/* A list: columns where there is room for them beside the menu, two lines a row elsewhere. */
+@media (width >= 68rem) { .phone { display: none; } }
 .scroll { overflow-x: auto; }
 .card.scroll { padding-top: .25rem; padding-bottom: .25rem; }
 table { width: 100%; border-collapse: collapse; font-size: .95rem; }
@@ -133,10 +135,11 @@ table.list td a { font-weight: 600; text-decoration: none; }
 table.list td a:hover { text-decoration: underline; }
 table.list td.bad { color: var(--danger); }
 table.list td.wrap { width: 100%; white-space: normal; overflow-wrap: anywhere; }
+table.boxes td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 table.act td:last-child { text-align: right; }
 table.log td { font-variant-numeric: tabular-nums; }
 table.log td:nth-child(2) { color: var(--fg); }
-@media (width < 48rem) {
+@media (width < 68rem) {
   table.list thead { display: none; }
   table.list tr { display: block; position: relative; padding: .6rem 0; border-bottom: 1px solid var(--line); }
   table.list tbody tr:last-child { border-bottom: 0; }
