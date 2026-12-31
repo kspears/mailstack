@@ -1,6 +1,8 @@
 {{define "log"}}{{template "head" .}}
-{{if .Data}}<div class="scroll"><table>
-<thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Subject</th></tr></thead>
-<tbody>{{range .Data}}<tr><td>{{stamp .Time}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{soft .Subject}}</td></tr>{{end}}</tbody>
-</table></div>{{else}}<p>No changes yet.</p>{{end}}
+{{with .Data}}{{if .Entries}}<div class="card scroll"><table class="list log">
+<thead><tr><th>Time</th><th>Change</th><th>Details</th><th>By</th></tr></thead>
+<tbody>{{range .Entries}}<tr><td>{{stamp .Time}}</td><td>{{actionWords .Action}}</td><td class="wrap">{{soft .Subject}}</td><td>{{.Actor}}</td></tr>
+{{end}}</tbody>
+</table></div>
+{{if lt (len .Entries) .Total}}<p>Showing the last {{len .Entries}} of {{.Total}} changes. <a href="/log?all=1">Show all</a></p>{{end}}{{else}}<p>No changes yet.</p>{{end}}{{end}}
 {{template "foot" .}}{{end}}

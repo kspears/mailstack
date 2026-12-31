@@ -11,7 +11,7 @@ import (
 	"github.com/kspears/mailstack/internal/store"
 )
 
-// triageView is the mailbox page's "Daily triage" section. It is left out when the switch is
+// triageView is the mailbox page's "Daily triage" tab. It is left out when the switch is
 // off, nothing is there to run it and no run is kept.
 type triageView struct {
 	store.Triage
@@ -65,11 +65,11 @@ func (s *server) triageView(snap store.Snapshot, address string) (triageView, er
 	return v, err
 }
 
-// triage runs one of the switch's operations and returns to the mailbox's page.
+// triage runs one of the switch's operations and returns to the triage section.
 func (s *server) triage(op func(actor, address string) (string, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		addr := r.PostFormValue("address")
-		s.do(w, r, mailboxPage(addr), func(actor string) (string, error) { return op(actor, addr) })
+		s.do(w, r, mailboxSection(addr, tabTriage), func(actor string) (string, error) { return op(actor, addr) })
 	}
 }
 
@@ -84,10 +84,10 @@ func (s *server) triageInstructions(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.admin.SaveInstructions(actorOf(r), addr, text, version)
 	if err == nil {
-		s.flash(w, r, mailboxPage(addr), "ok: "+summary)
+		s.flash(w, r, mailboxSection(addr, tabTriage), "ok: "+summary)
 		return
 	}
-	s.showMailbox(w, r, addr, func(v *triageView) { v.Box, v.Refused = strings.TrimSpace(text), true }, "error: "+err.Error())
+	s.showMailbox(w, r, addr, tabTriage, func(v *triageView) { v.Box, v.Refused = strings.TrimSpace(text), true }, "error: "+err.Error())
 }
 
 func (s *server) triageDiscard(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +97,7 @@ func (s *server) triageDiscard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad version", http.StatusBadRequest)
 		return
 	}
-	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) { return s.admin.DiscardSuggestion(actor, addr, version) })
+	s.do(w, r, mailboxSection(addr, tabTriage), func(actor string) (string, error) { return s.admin.DiscardSuggestion(actor, addr, version) })
 }
 
 // sortedCounts words a run's counts. It names the total first, because "0 left in the Inbox" reads

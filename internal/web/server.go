@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,7 +92,7 @@ func New(cfg Config) (http.Handler, error) {
 		return nil, fmt.Errorf("generate CSRF key: %w", err)
 	}
 	t, err := template.New("").Funcs(template.FuncMap{"stamp": status.Stamp, "join": strings.Join, "aliasLink": aliasLink,
-		"sorted": sortedCounts,
+		"sorted": sortedCounts, "stateWord": stateWord, "actionWords": actionWords,
 		// soft lets a comma-joined target list wrap between addresses instead of inside one.
 		"soft": func(s string) string { return strings.ReplaceAll(s, ",", ",\u200b") },
 		"capitalize": func(s string) string {
@@ -288,7 +290,17 @@ type page struct {
 	Actor  string
 	Rspamd string // link to the spam filter's own UI, if it is published
 	Script bool   // this page offers a passkey
+	Up     *link  // the list this page was opened from, if it is not in the menu itself
 	Data   any
+}
+
+type link struct{ URL, Label string }
+
+// ups are the pages opened from a list, each with the way back to it.
+var ups = map[string]*link{
+	"mailbox_edit": {"/mailboxes", "Mailboxes"},
+	"alias_edit":   {"/aliases", "Aliases"},
+	"group_edit":   {"/groups", "Groups"},
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, name, nav, title string, data any) {
@@ -296,7 +308,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, name, nav, title
 }
 
 func (s *server) renderPage(w http.ResponseWriter, r *http.Request, name string, p page) {
-	p.CSRF, p.Actor = s.token(s.csrfKeyOf(r)), actorOf(r)
+	p.CSRF, p.Actor, p.Up = s.token(s.csrfKeyOf(r)), actorOf(r), ups[name]
 	p.Script = strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src")
 	if p.Actor != "" && s.cfg.RspamdHost != "" {
 		p.Rspamd = s.origin(s.cfg.RspamdHost) + "/"
@@ -359,12 +371,27 @@ func (s *server) mailbox(w http.ResponseWriter, r *http.Request) (store.Mailbox,
 }
 
 func (s *server) mailboxEdit(w http.ResponseWriter, r *http.Request) {
-	s.showMailbox(w, r, r.URL.Query().Get("address"), nil, "")
+	q := r.URL.Query()
+	s.showMailbox(w, r, q.Get("address"), q.Get("tab"), nil, "")
 }
 
-// showMailbox shows a mailbox's page: edit, when given, changes the triage section, and line is
-// shown at the top.
-func (s *server) showMailbox(w http.ResponseWriter, r *http.Request, address string, edit func(*triageView), line string) {
+// The mailbox page shows one section at a time, named by the tab query parameter. tabAccount
+// is the one without a name, and what an unknown name shows.
+const (
+	tabAccount      = ""
+	tabAddresses    = "addresses"
+	tabAppPasswords = "app-passwords"
+	tabTriage       = "triage"
+)
+
+type mailboxTab struct {
+	Key, Label string
+	Note       string // a word beside the label
+}
+
+// showMailbox shows a section of a mailbox's page: edit, when given, changes the triage section,
+// and line is shown at the top.
+func (s *server) showMailbox(w http.ResponseWriter, r *http.Request, address, tab string, edit func(*triageView), line string) {
 	m, ok := find(s, w, r, address, func(snap store.Snapshot) []store.Mailbox { return snap.Mailboxes }, func(m store.Mailbox) string { return m.Address })
 	if !ok {
 		return
@@ -387,16 +414,47 @@ func (s *server) showMailbox(w http.ResponseWriter, r *http.Request, address str
 	if edit != nil {
 		edit(&triage)
 	}
+	aliases := mailboxAliases(snap, m.Address)
+	tabs := []mailboxTab{{tabAccount, "Account", ""}, {tabAddresses, "Addresses", count(len(aliases))}, {tabAppPasswords, "App passwords", count(len(list))}}
+	if triage.On || triage.Offered || len(triage.Runs) > 0 {
+		note := ""
+		if triage.Offered && !triage.Instructions.Suggested.IsZero() {
+			note = "suggestion"
+		}
+		tabs = append(tabs, mailboxTab{tabTriage, "Daily triage", note})
+	}
+	if !slices.ContainsFunc(tabs, func(t mailboxTab) bool { return t.Key == tab }) {
+		tab = tabAccount
+	}
 	s.renderPage(w, r, "mailbox_edit", page{Title: m.Address, Nav: "mailboxes", Flash: line, IsErr: line != "", Data: struct {
 		store.Mailbox
-		States       []store.State
+		Tab          string
+		Tabs         []mailboxTab
 		AppPasswords []store.AppPassword
 		Aliases      []store.Alias
-		CanLock      bool
-		Locked       bool
 		Triage       triageView
-	}{m, []store.State{store.Active, store.ReceiveOnly, store.Disabled}, list, mailboxAliases(snap, m.Address),
-		m.State == store.Active, m.State == store.ReceiveOnly, triage}})
+	}{m, tab, tabs, list, aliases, triage}})
+}
+
+// count is n as text, or "" for none.
+func count(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+// stateWord is a login state as the pages name it.
+func stateWord(st store.State) string {
+	switch st {
+	case store.Active:
+		return "Active"
+	case store.ReceiveOnly:
+		return "Receive only"
+	case store.Disabled:
+		return "Disabled"
+	}
+	return string(st)
 }
 
 func (s *server) mailboxRemoveConfirm(w http.ResponseWriter, r *http.Request) {
@@ -464,22 +522,25 @@ func (s *server) mailboxRemove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// appPasswordRevoke and appPasswordRevokeAll return to the mailbox's own page.
+// appPasswordRevoke and appPasswordRevokeAll return to the mailbox page's list of them.
 func (s *server) appPasswordRevoke(w http.ResponseWriter, r *http.Request) {
 	addr := r.PostFormValue("address")
-	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) {
+	s.do(w, r, mailboxSection(addr, tabAppPasswords), func(actor string) (string, error) {
 		return s.admin.RevokeAppPasswordByID(actor, addr, r.PostFormValue("id"))
 	})
 }
 
 func (s *server) appPasswordRevokeAll(w http.ResponseWriter, r *http.Request) {
 	addr := r.PostFormValue("address")
-	s.do(w, r, mailboxPage(addr), func(actor string) (string, error) {
+	s.do(w, r, mailboxSection(addr, tabAppPasswords), func(actor string) (string, error) {
 		return s.admin.RevokeAllAppPasswords(actor, addr)
 	})
 }
 
 func mailboxPage(addr string) string { return "/mailboxes/edit?address=" + url.QueryEscape(addr) }
+
+// mailboxSection is a mailbox's page, open at one of its tabs.
+func mailboxSection(addr, tab string) string { return mailboxPage(addr) + "&tab=" + tab }
 
 func samePassword(r *http.Request) (string, error) {
 	return validate.SamePassword(r.PostFormValue("password"), r.PostFormValue("password2"))
@@ -526,6 +587,9 @@ func (s *server) sendAsRemove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// logPage is how many changes the Log page shows unless it is asked for all of them.
+const logPage = 100
+
 func (s *server) changeLog(w http.ResponseWriter, r *http.Request) {
 	entries, err := s.admin.Log()
 	if err != nil {
@@ -533,5 +597,52 @@ func (s *server) changeLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.Reverse(entries)
-	s.render(w, r, "log", "log", "Change log", entries)
+	total := len(entries)
+	if r.URL.Query().Get("all") == "" {
+		entries = entries[:min(total, logPage)]
+	}
+	s.render(w, r, "log", "log", "Change log", struct {
+		Entries []store.LogEntry
+		Total   int
+	}{entries, total})
 }
+
+// logWords says what each action in the change log did.
+var logWords = map[string]string{
+	"admin.add":            "Added admin",
+	"admin.authenticator":  "Replaced own authenticator",
+	"admin.enrol":          "Set up admin sign-in",
+	"admin.passkey.add":    "Added passkey",
+	"admin.passkey.remove": "Removed passkey",
+	"admin.password":       "Changed own admin password",
+	"admin.remove":         "Removed admin",
+	"admin.reset":          "Reset admin sign-in",
+	"alias.add":            "Added alias",
+	"alias.remove":         "Removed alias",
+	"alias.set":            "Changed alias",
+	"apppassword.add":      "Added app password",
+	"apppassword.revoke":   "Revoked app password",
+	"domain.add":           "Added domain",
+	"domain.remove":        "Removed domain",
+	"group.add":            "Added group",
+	"group.remove":         "Removed group",
+	"group.set":            "Changed group",
+	"mailbox.add":          "Added mailbox",
+	"mailbox.passwd":       "Changed mailbox password",
+	"mailbox.purge":        "Deleted removed mailbox's mail",
+	"mailbox.remove":       "Removed mailbox",
+	"mailbox.state":        "Changed login state",
+	"sendas.add":           "Added send-as grant",
+	"sendas.remove":        "Removed send-as grant",
+	"triage.copy":          "Copied cleanup instructions",
+	"triage.discard":       "Discarded suggested instructions",
+	"triage.instructions":  "Saved cleanup instructions",
+	"triage.off":           "Turned off daily triage",
+	"triage.on":            "Turned on daily triage",
+	"triage.password":      "Issued daily triage password",
+	"triage.run":           "Asked for a triage run",
+	"triage.suggest":       "Suggested cleanup instructions",
+}
+
+// actionWords is logWords' text for action, or the action itself for one it does not know.
+func actionWords(action string) string { return cmp.Or(logWords[action], action) }

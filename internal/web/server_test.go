@@ -267,8 +267,8 @@ func TestMailboxLifecycle(t *testing.T) {
 	if u.snapshot().Mailboxes[0].State != store.ReceiveOnly {
 		t.Error("state did not change")
 	}
-	if page := u.get("/mailboxes/edit?address=alice@example.test").body; !strings.Contains(page, `value="receive-only" selected`) {
-		t.Errorf("edit page does not preselect the state:\n%s", page)
+	if page := u.get("/mailboxes/edit?address=alice@example.test").body; !strings.Contains(page, "<b>Receive only.</b>") || !strings.Contains(page, `name="state" value="active"`) {
+		t.Errorf("edit page does not show the state:\n%s", page)
 	}
 
 	confirm := u.get("/mailboxes/remove?address=alice@example.test").body
@@ -391,7 +391,7 @@ func TestChangeLogRecordsIdentityAndNoSecrets(t *testing.T) {
 		t.Errorf("last log entry = %+v", last)
 	}
 	page := u.get("/log")
-	if i, j := strings.Index(page.body, "mailbox.passwd"), strings.Index(page.body, "mailbox.add"); i < 0 || j < 0 || i > j {
+	if i, j := strings.Index(page.body, "Changed mailbox password"), strings.Index(page.body, "Added mailbox"); i < 0 || j < 0 || i > j {
 		t.Errorf("log is not newest first:\n%s", page.body)
 	}
 	if !strings.Contains(page.body, adminEmail) {
@@ -598,10 +598,10 @@ func TestMailboxesShowLastDelivery(t *testing.T) {
 		}
 	}
 	body := html.UnescapeString(u.get("/mailboxes").body)
-	if !regexpMatch(`alice@example\.test</a></td><td>Alice A</td><td>active</td><td>3 min ago</td><td>[0-9.]+ KiB</td>`, body) {
+	if !regexpMatch(`alice@example\.test</a></td><td>Alice A</td><td><span class="tag active">Active</span></td><td>3 min ago</td><td>[0-9.]+ KiB</td>`, body) {
 		t.Errorf("alice's row lacks her last delivery:\n%s", body)
 	}
-	if !strings.Contains(body, "bob@example.test</a></td><td></td><td>active</td><td>No mail yet</td><td>0 B</td>") {
+	if !strings.Contains(body, "bob@example.test</a></td><td></td><td><span class=\"tag active\">Active</span></td><td>No mail yet</td><td>0 B</td>") {
 		t.Errorf("bob's row:\n%s", body)
 	}
 	// The add form comes before the list, so a long list does not push it out of reach.
@@ -636,7 +636,7 @@ func TestAppPasswordSection(t *testing.T) {
 	u := newUI(t)
 	u.addAlice()
 	const alice = "alice@example.test"
-	const page = "/mailboxes/edit?address=" + alice
+	const page = "/mailboxes/edit?address=" + alice + "&tab=app-passwords"
 	if body := u.get(page).body; !strings.Contains(body, "<h2>App passwords</h2>") || !strings.Contains(body, "No app passwords.") || strings.Contains(body, "Revoke all") {
 		t.Fatalf("empty section wrong:\n%s", body)
 	}
@@ -693,5 +693,71 @@ func TestAppPasswordSection(t *testing.T) {
 	entries, _ := u.admin.Log()
 	if last := entries[len(entries)-1]; last.Actor != adminEmail || last.Action != "apppassword.revoke" {
 		t.Errorf("last log entry = %+v", last)
+	}
+}
+
+func TestMailboxTabs(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	const page = "/mailboxes/edit?address=alice@example.test"
+	parts := map[string]string{"": `action="/mailboxes/password"`, "addresses": "<h2>Aliases and groups</h2>", "app-passwords": "<h2>App passwords</h2>"}
+	show := func(tab, want string) {
+		t.Helper()
+		body := u.get(page + "&tab=" + tab).body
+		for name, part := range parts {
+			if strings.Contains(body, part) != (name == want) {
+				t.Errorf("tab %q: showing %q is %v", tab, name, name != want)
+			}
+		}
+	}
+	for tab := range parts {
+		show(tab, tab)
+	}
+	show("nonsense", "")
+	show("triage", "") // not offered, so it is no tab either
+	if r := u.get("/mailboxes/edit?address=nobody@example.test&tab=addresses"); r.code != http.StatusNotFound {
+		t.Errorf("a tab of no mailbox: %d", r.code)
+	}
+}
+
+func TestStateButtons(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	const page = "/mailboxes/edit?address=alice@example.test"
+	all := []store.State{store.Active, store.ReceiveOnly, store.Disabled}
+	for _, now := range all {
+		if u.snapshot().Mailboxes[0].State != now {
+			u.post("/mailboxes/state", url.Values{"address": {"alice@example.test"}, "state": {string(now)}})
+		}
+		body := u.get(page).body
+		for _, to := range all {
+			if strings.Contains(body, `name="state" value="`+string(to)+`"`) != (to != now) {
+				t.Errorf("%s: offers %s is %v", now, to, to == now)
+			}
+		}
+	}
+}
+
+func TestLogShowsTheLatestFirst(t *testing.T) {
+	u := newUI(t)
+	u.addAlice()
+	for i := range logPage {
+		if _, err := u.admin.AddAlias("cli:test", fmt.Sprintf("a%d@example.test", i), []string{"alice@example.test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _ := u.admin.Log()
+	rows := func(path string) int { return strings.Count(u.get(path).body, "<tr><td>") }
+	if n := rows("/log"); n != logPage {
+		t.Errorf("%d rows, want %d", n, logPage)
+	}
+	if n := rows("/log?all=1"); n != len(entries) {
+		t.Errorf("all: %d rows, want %d", n, len(entries))
+	}
+	if body := u.get("/log").body; !strings.Contains(body, "a99@example.test") || !strings.Contains(body, `href="/log?all=1"`) {
+		t.Error("the newest change or the way to the rest is missing")
+	}
+	if got := actionWords("new.action"); got != "new.action" {
+		t.Errorf("an action without words shows %q", got)
 	}
 }

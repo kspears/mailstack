@@ -138,14 +138,14 @@ password").
 
 ### Admins
 
-On the admin UI's mailbox page (`/mailboxes/edit`), below "Login state", a section headed "App
-passwords" lists that mailbox's app passwords with the columns "Name", "Access", "Created" and
+On the admin UI's mailbox page (`/mailboxes/edit`), a tab named "App passwords" (`&tab=app-passwords`)
+lists that mailbox's app passwords with the columns "Name", "Access", "Created" and
 "Created by". "Created by" is the stored actor: `owner:<address>` when the owner made it in
 Postbox, or the operator (`cli:<user>`) when it was made with `mailctl`. Each row has a "Revoke"
 button. When there is at least one row, a "Revoke all" button follows the list. Both are
 ordinary form posts, with no confirmation dialog. After either, the page shows the existing
 flash line: `ok: revoked app password "<name>" of <address>` or
-`ok: revoked <n> app passwords of <address>`. With none, the section shows "No app passwords."
+`ok: revoked <n> app passwords of <address>`. With none, the tab shows "No app passwords."
 
 The admin UI has no way to create an app password and never shows one.
 

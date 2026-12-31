@@ -1,55 +1,88 @@
 {{define "mailbox_edit"}}{{template "head" .}}
-{{with .Data}}<p>{{.State}}{{if .Name}} - {{.Name}}{{end}}</p>
+{{with .Data}}<p class="sub"><span class="tag {{.State}}">{{stateWord .State}}</span>{{with .Name}} {{.}}{{end}}</p>
+<nav class="tabs" aria-label="Mailbox sections">
+{{$tab := .Tab}}{{range .Tabs}}<a href="/mailboxes/edit?address={{$.Data.Address}}{{with .Key}}&amp;tab={{.}}{{end}}"{{if eq .Key $tab}} aria-current="page"{{end}}>{{.Label}}{{with .Note}} <small class="tag{{if eq . "suggestion"}} new{{end}}">{{.}}</small>{{end}}</a>
+{{end}}</nav>
+{{if eq .Tab "addresses"}}{{template "mailbox_addresses" $}}{{else if eq .Tab "app-passwords"}}{{template "mailbox_app_passwords" $}}{{else if eq .Tab "triage"}}{{template "mailbox_triage" $}}{{else}}{{template "mailbox_account" $}}{{end}}{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "mailbox_account"}}{{with .Data}}<form class="card" method="post" action="/mailboxes/password">
 <h2>Reset password</h2>
-<form class="card" method="post" action="/mailboxes/password">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{.Address}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
 <label for="p-pw">New password</label>
 <input id="p-pw" name="password" type="password" autocomplete="new-password" required>
 <label for="p-pw2">New password again</label>
 <input id="p-pw2" name="password2" type="password" autocomplete="new-password" required>
 {{with .AppPasswords}}<label class="check"><input type="checkbox" name="revoke" value="1"><span>Also revoke all app passwords ({{len .}})</span></label>
 <p class="muted">Without this they keep working after the reset. If someone else may know the password, revoke them: that person could have made one.</p>
-{{end}}<button type="submit">Reset password</button>
-<button class="plain" type="submit" name="generate" value="1" formnovalidate>Generate a password instead</button>
+{{end}}<div class="buttons"><button type="submit">Reset password</button>
+<button class="plain" type="submit" name="generate" value="1" formnovalidate>Generate a password instead</button></div>
 </form>
-{{if .CanLock}}<h2>Lock sign-in</h2>
-<form class="card" method="post" action="/mailboxes/state">
+<div class="card">
+<h2>Sign-in</h2>
+<form method="post" action="/mailboxes/state">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{.Address}}">
-<input type="hidden" name="state" value="receive-only">
-<p class="muted">Stops every new sign-in, app passwords included. Mail keeps arriving.</p>
-<button class="danger" type="submit">Lock sign-in</button>
-</form>
-{{else if .Locked}}<h2>Sign-in is locked</h2>
-<form class="card" method="post" action="/mailboxes/state">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+{{if eq .State "active"}}<p><b>Active.</b> Mail arrives and the owner can sign in.</p>
+<p class="muted">Locking stops every new sign-in, app passwords included, and mail keeps arriving.</p>
+<button class="danger" type="submit" name="state" value="receive-only">Lock sign-in</button>
+{{else if eq .State "receive-only"}}<p><b>Receive only.</b> Mail keeps arriving, but nobody can sign in.</p>
+<p class="muted">Unlocking also brings back any app password that has not been revoked.</p>
+<button type="submit" name="state" value="active">Unlock sign-in</button>
+{{else}}<p><b>Disabled.</b> No mail arrives and nobody can sign in.</p>
+<p class="muted">Enabling also brings back any app password that has not been revoked.</p>
+<div class="buttons"><button type="submit" name="state" value="active">Enable mailbox</button>
+<button class="plain" type="submit" name="state" value="receive-only">Receive mail only</button></div>
+{{end}}</form>
+{{if ne .State "disabled"}}<details class="confirm"><summary>Disable mailbox...</summary>
+<form method="post" action="/mailboxes/state">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{.Address}}">
-<input type="hidden" name="state" value="active">
-<p class="muted">Mail keeps arriving. Unlocking also brings back any app password that has not been revoked.</p>
-<button type="submit">Unlock sign-in</button>
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<p>Nobody can sign in, and mail to {{.Address}} is refused until you enable it again.</p>
+<button class="danger" type="submit" name="state" value="disabled">Disable {{.Address}}</button>
 </form>
-{{end}}{{template "end_sessions" .Address}}
-<h2>Login state</h2>
-<form class="card" method="post" action="/mailboxes/state">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{.Address}}">
-<label for="s-state">State</label>
-<select id="s-state" name="state">{{$cur := .State}}{{range .States}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select>
-<p class="muted">Receive-only delivers mail but cannot log in.</p>
-<button type="submit">Change state</button>
-</form>
-<h2>Aliases and groups</h2>
-{{if .Aliases}}<div class="scroll"><table class="list">
+</details>
+{{end}}</div>
+{{template "end_sessions" .Address}}
+<div class="card row">
+<p>Removing the mailbox leaves its mail on disk. The next page asks first.</p>
+<a class="button danger" href="/mailboxes/remove?address={{.Address}}">Remove mailbox...</a>
+</div>
+{{end}}{{end}}
+
+{{define "mailbox_addresses"}}{{with .Data}}<h2>Aliases and groups</h2>
+{{if .Aliases}}<p>Mail to these addresses reaches this mailbox.</p>
+<div class="card scroll"><table class="list">
 <thead><tr><th>Address</th><th>Delivers to</th></tr></thead>
 <tbody>{{range .Aliases}}<tr><td><a href="{{aliasLink .}}">{{.Address}}</a>{{if .Group}} <small class="tag">group</small>{{end}}</td><td class="wrap">{{soft (join .Targets ", ")}}</td></tr>
 {{end}}</tbody>
 </table></div>{{else}}<p>No alias or group delivers here.</p>{{end}}
-{{with .Triage}}{{if or .On .Offered .Runs}}<h2>Daily triage</h2>
-<div class="card">
-<p>Each morning Claude goes through the new mail in this Inbox by the cleanup instructions below. It leaves, files, junks or trashes each message, and can unsubscribe from ads. Each message's sender and subject go to Anthropic, never its text, along with the cleanup instructions, the folder names, and what was done with the sender's mail in the last 30 days.</p>
-{{if .On}}<p>On since {{stamp .Since}}. {{if .Waiting}}A run is waiting to start.{{else if not .Runs}}No run yet.{{end}}</p>
-<form method="post" action="/mailboxes/triage/run">
+{{end}}{{end}}
+
+{{define "mailbox_app_passwords"}}{{with .Data}}<h2>App passwords</h2>
+<p>An app password lets one mail app or tool sign in without the account password. The owner makes them in Postbox.</p>
+{{if .AppPasswords}}<div class="card"><div class="scroll"><table class="list act">
+<thead><tr><th>Name</th><th>Access</th><th>Created</th><th>Created by</th><th></th></tr></thead>
+<tbody>{{range .AppPasswords}}<tr><td>{{.Name}}</td><td>{{capitalize .Access}}</td><td>{{stamp .Created}}</td><td>{{.CreatedBy}}</td><td><form method="post" action="/mailboxes/app-passwords/revoke">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<button class="danger" type="submit" aria-label="Revoke {{.Name}}">Revoke</button>
+</form></td></tr>
+{{end}}</tbody>
+</table></div>
+<form method="post" action="/mailboxes/app-passwords/revoke-all">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<button class="danger" type="submit">Revoke all</button>
+</form></div>{{else}}<p>No app passwords.</p>{{end}}
+{{end}}{{end}}
+
+{{define "mailbox_triage"}}{{with .Data.Triage}}<div class="card">
+<div class="row">
+<p>{{if .On}}<b>On</b> since {{stamp .Since}}. {{if .Waiting}}A run is waiting to start.{{else if not .Runs}}No run yet.{{end}}{{else}}<b>Off.</b>{{if .Offered}} It starts with mail from the day before you turn it on.{{end}}{{end}}</p>
+{{if .On}}<div class="buttons"><form method="post" action="/mailboxes/triage/run">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <button class="plain" type="submit">Run now</button>
@@ -57,78 +90,65 @@
 <form method="post" action="/mailboxes/triage/off">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
-<p class="muted">Turning it off moves nothing back.</p>
 <button class="danger" type="submit">Turn off</button>
-</form>
+</form></div>
 {{else if .Offered}}<form method="post" action="/mailboxes/triage/on">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
-<p class="muted">Off. It starts with mail from the day before you turn it on.</p>
 <button type="submit">Turn on</button>
 </form>
-{{end}}{{if .Offered}}<h3>Cleanup instructions</h3>
-{{if .Instructions.Changed.IsZero}}<p class="muted">None saved yet, so a run would do nothing. This is a text to start from.</p>
-{{else}}<p class="muted">Last changed {{stamp .Instructions.Changed}} by {{.Author}}.{{if not .Instructions.Text}} They are empty, so a run does nothing.{{end}}</p>
-{{end}}<form method="post" action="/mailboxes/triage/instructions">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{$.Data.Address}}">
-<input type="hidden" name="version" value="{{.Instructions.Version}}">
-<label for="instructions">What Claude should do with this person's new mail</label>
-<textarea id="instructions" name="text" rows="10">
-{{.Box}}</textarea>
-<p class="muted">Used from the next run. The owner can change it in Postbox. To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.</p>
-<button type="submit">Save instructions</button>
-</form>
-{{if .Refused}}<p>Not saved. The saved instructions are now:</p>
-<pre>{{or .Instructions.Text "(none)"}}</pre>
-{{end}}{{with .Instructions}}{{if not .Suggested.IsZero}}<h3>Claude suggests other instructions</h3>
+{{end}}</div>
+<p class="muted">Each morning Claude goes through the new mail in this Inbox by the cleanup instructions below. It leaves, files, junks or trashes each message, and can unsubscribe from ads. Each message's sender and subject go to Anthropic, never its text, along with the cleanup instructions, the folder names, and what was done with the sender's mail in the last 30 days.{{if .On}} Turning it off moves nothing back.{{end}}</p>
+</div>
+{{if .Offered}}{{with .Instructions}}{{if not .Suggested.IsZero}}<div class="card">
+<h2>Claude suggests other instructions</h2>
 <p class="muted">Suggested {{stamp .Suggested}}, through this mailbox's Claude connector. Not used until someone saves it. Read it first: a message Claude read could have prompted it.</p>
-<form method="post" action="/mailboxes/triage/instructions">
+<form id="use" method="post" action="/mailboxes/triage/instructions">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <input type="hidden" name="version" value="{{.Version}}">
 <label for="suggestion">Suggested instructions</label>
-<textarea id="suggestion" name="text" rows="10">
+<textarea id="suggestion" name="text" rows="8">
 {{.Suggestion}}</textarea>
-<button type="submit">Use these instead</button>
 </form>
+<div class="buttons"><button type="submit" form="use">Use these instead</button>
 <form method="post" action="/mailboxes/triage/discard">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="address" value="{{$.Data.Address}}">
 <input type="hidden" name="version" value="{{.Version}}">
 <button class="plain" type="submit">Discard suggestion</button>
+</form></div>
+</div>
+{{end}}{{end}}<div class="card">
+<h2>Cleanup instructions</h2>
+{{if .Refused}}<p>Not saved. The saved instructions are now:</p>
+<pre>{{or .Instructions.Text "(none)"}}</pre>
+{{end}}<form method="post" action="/mailboxes/triage/instructions">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="address" value="{{$.Data.Address}}">
+<input type="hidden" name="version" value="{{.Instructions.Version}}">
+<label for="instructions">What Claude should do with this person's new mail</label>
+<textarea id="instructions" name="text" rows="8">
+{{.Box}}</textarea>
+{{if .Instructions.Changed.IsZero}}<p class="muted">None saved yet, so a run would do nothing. This is a text to start from.</p>
+{{else}}<p class="muted">Last changed {{stamp .Instructions.Changed}} by {{.Author}}.{{if not .Instructions.Text}} They are empty, so a run does nothing.{{end}}</p>
+{{end}}<p class="muted">Used from the next run. The owner can change it in Postbox. To file mail in a folder, make the folder first, then write, for example: File receipts into Receipts.</p>
+<button type="submit">Save instructions</button>
 </form>
-{{end}}{{end}}{{end}}{{with .Runs}}<h3>Recent runs</h3>
+</div>
+{{end}}{{with .Runs}}<div class="card">
+<h2>Recent runs</h2>
 <div class="scroll"><table class="list">
 <thead><tr><th>Run</th><th>Mail</th><th>Result</th></tr></thead>
 <tbody>{{range .}}<tr><td>{{stamp .Time}}</td><td>{{sorted .Moved .Kept}}</td><td class="wrap{{if .Problem}} bad{{end}}">{{or .Problem "Done"}}</td></tr>
 {{end}}</tbody>
 </table></div>
-{{end}}</div>
-{{end}}{{end}}<h2>App passwords</h2>
-{{if .AppPasswords}}<div class="scroll"><table class="list">
-<thead><tr><th>Name</th><th>Access</th><th>Created</th><th>Created by</th><th></th></tr></thead>
-<tbody>{{range .AppPasswords}}<tr><td>{{.Name}}</td><td>{{capitalize .Access}}</td><td>{{stamp .Created}}</td><td>{{.CreatedBy}}</td><td><form method="post" action="/mailboxes/app-passwords/revoke">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{$.Data.Address}}">
-<input type="hidden" name="id" value="{{.ID}}">
-<button class="danger" type="submit">Revoke</button>
-</form></td></tr>
-{{end}}</tbody>
-</table></div>
-<form method="post" action="/mailboxes/app-passwords/revoke-all">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="address" value="{{.Address}}">
-<button class="danger" type="submit">Revoke all</button>
-</form>{{else}}<p>No app passwords.</p>{{end}}
-<a class="button danger" href="/mailboxes/remove?address={{.Address}}">Remove mailbox...</a>
-{{end}}
-<a class="button plain" href="/mailboxes">Back to mailboxes</a>
-{{template "foot" .}}{{end}}
-{{define "end_sessions"}}<h2>End open sessions</h2>
-<div class="card">
+</div>
+{{end}}{{end}}{{end}}
+
+{{define "end_sessions"}}<details class="card"><summary>End open sessions</summary>
 <p>A reset or a lock stops new sign-ins only. A phone or mail app that is already connected stays connected. To cut it off, run these on the server, in the compose project directory:</p>
 <pre><code>docker compose exec dovecot doveadm kick {{.}}
 docker compose restart postfix</code></pre>
 <p>The restart interrupts sending for everyone for a few seconds. Queued mail is kept.</p>
-</div>{{end}}
+</details>{{end}}

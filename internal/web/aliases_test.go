@@ -101,7 +101,7 @@ func TestGroupLifecycle(t *testing.T) {
 	if body := u.get("/aliases").body; !strings.Contains(body, `href="/groups/edit?address=family%40example.test"`) {
 		t.Errorf("the alias list does not lead to the group:\n%s", body)
 	}
-	if body := u.get("/mailboxes/edit?address=" + alice).body; !strings.Contains(body, `href="/groups/edit?address=family%40example.test"`) {
+	if body := u.get("/mailboxes/edit?address=" + alice + "&tab=addresses").body; !strings.Contains(body, `href="/groups/edit?address=family%40example.test"`) {
 		t.Errorf("the mailbox page does not show the group:\n%s", body)
 	}
 	r = u.post("/groups/set", url.Values{"address": {family}, "member": {bob}, "member_send": {"1"}})
